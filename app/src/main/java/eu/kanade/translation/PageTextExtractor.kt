@@ -22,6 +22,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
@@ -47,6 +53,29 @@ class PageTextExtractor(
     private val recognizerLanguage: TextRecognizerLanguage = TextRecognizerLanguage.JAPANESE,
     private val session: OcrSession? = null,
 ) {
+
+    private val grayscalePaint: Paint by lazy {
+        val grayMatrix = ColorMatrix().apply {
+            setSaturation(0f)
+        }
+        val contrast = 1.35f
+        val translate = -38f
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+        grayMatrix.postConcat(contrastMatrix)
+
+        Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+            colorFilter = ColorMatrixColorFilter(grayMatrix)
+        }
+    }
 
     suspend fun extract(bitmap: Bitmap): PageTranslation? {
         val extractStart = SystemClock.elapsedRealtime()
@@ -123,7 +152,7 @@ class PageTextExtractor(
                     return null
                 }
 
-                // 2. قراءة كل كتلة مدمجة مباشرة من القصّ دون إعادة تشغيل ML Kit أو إعادة تهيئة المحرك لكل صفحة
+                // 2. قراءة الكتل المدمجة بتوازٍ محدود (2 خيوط) لتسريع القراءة دون استهلاك مفرط للذاكرة
                 val hybridCropStart = SystemClock.elapsedRealtime()
                 val activeSession = session
                 val ctx = context
@@ -148,28 +177,39 @@ class PageTextExtractor(
                         }
                     }
 
-                    mergedMlBlocks.mapIndexedNotNull { idx, block ->
-                        val blockStart = SystemClock.elapsedRealtime()
-                        val recognizedText = recognizeBlockCrop(
-                            bitmap = bitmap,
-                            block = block,
-                            recognizeCropBitmap = directRecognize,
-                        )
-                        val blockMs = SystemClock.elapsedRealtime() - blockStart
-                        if (blockMs > 150L) {
-                            logcat(LogPriority.ERROR) {
-                                "[OCR_TRACE] SLOW_CROP hybrid[$idx/${mergedMlBlocks.size}] | ms=$blockMs | size=${block.width.roundToInt()}x${block.height.roundToInt()} | angle=${block.angle}"
+                    val semaphore = Semaphore(permits = 2)
+                    coroutineScope {
+                        mergedMlBlocks.mapIndexed { idx, block ->
+                            async(Dispatchers.Default) {
+                                semaphore.withPermit {
+                                    val blockStart = SystemClock.elapsedRealtime()
+                                    val recognizedText = recognizeBlockCrop(
+                                        bitmap = bitmap,
+                                        block = block,
+                                        recognizeCropBitmap = directRecognize,
+                                    )
+                                    val blockMs = SystemClock.elapsedRealtime() - blockStart
+                                    if (blockMs > 150L) {
+                                        logcat(LogPriority.ERROR) {
+                                            "[OCR_TRACE] SLOW_CROP hybrid[$idx/${mergedMlBlocks.size}] | ms=$blockMs | size=${block.width.roundToInt()}x${block.height.roundToInt()} | angle=${block.angle}"
+                                        }
+                                    }
+                                    if (recognizedText.isNotBlank()) {
+                                        idx to block.copy(text = recognizedText.trim())
+                                    } else {
+                                        logcat(LogPriority.ERROR) {
+                                            "[OCR_TRACE] DROP_EMPTY_HYBRID_CROP idx=$idx | origText='${block.text.take(30)}'"
+                                        }
+                                        null
+                                    }
+                                }
                             }
-                        }
-                        if (recognizedText.isNotBlank()) {
-                            block.copy(text = recognizedText.trim())
-                        } else {
-                            logcat(LogPriority.ERROR) {
-                                "[OCR_TRACE] DROP_EMPTY_HYBRID_CROP idx=$idx | origText='${block.text.take(30)}'"
-                            }
-                            null
-                        }
-                    }.toMutableList()
+                        }.awaitAll()
+                            .filterNotNull()
+                            .sortedBy { it.first }
+                            .map { it.second }
+                            .toMutableList()
+                    }
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) {
                         "[OCR_TRACE] ERROR hybrid_recognition_failed | falling back to ML Kit merged blocks (${mergedMlBlocks.size})"
@@ -233,31 +273,7 @@ class PageTextExtractor(
     private fun createOcrGrayscaleFilterBitmap(original: Bitmap): Bitmap {
         val config = original.config ?: Bitmap.Config.ARGB_8888
         val output = Bitmap.createBitmap(original.width, original.height, config)
-
-        val grayMatrix = ColorMatrix().apply {
-            setSaturation(0f)
-        }
-
-        val contrast = 1.35f
-        val translate = -38f
-        val contrastMatrix = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        )
-
-        grayMatrix.postConcat(contrastMatrix)
-
-        val paint = Paint().apply {
-            isAntiAlias = true
-            isFilterBitmap = true
-            colorFilter = ColorMatrixColorFilter(grayMatrix)
-        }
-
-        Canvas(output).drawBitmap(original, 0f, 0f, paint)
+        Canvas(output).drawBitmap(original, 0f, 0f, grayscalePaint)
         return output
     }
 
