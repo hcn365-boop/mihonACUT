@@ -4,7 +4,7 @@ import eu.kanade.translation.model.PageTranslation
 
 /** Which filters run on the text of a page after OCR. */
 class PageFilterOptions(
-    /** Bubbles whose cleaned text contains one of these (already cleaned) words are removed. */
+    /** Bubbles whose cleaned text matches one of these (already cleaned) words/phrases exactly are removed. */
     val words: List<String>,
     /** Remove Latin bubbles with fewer than [latinMinLetters] different letters. */
     val latinEnabled: Boolean,
@@ -35,8 +35,8 @@ class PageFilterOptions(
  * Removes unwanted bubbles from the text of a page. A removed bubble is not translated and nothing is
  * drawn for it, so its original text stays on the page.
  *
- * Order: a bubble with a word from the delete list is always removed; otherwise a Latin bubble with too
- * few different letters is removed, unless every word in it is on the keep list.
+ * Order: a bubble whose cleaned text equals a word/phrase from the delete list is removed; otherwise a
+ * Latin bubble with too few different letters is removed, unless every word in it is on the keep list.
  */
 object PageFilter {
 
@@ -72,6 +72,17 @@ object PageFilter {
         return out.toString().trim()
     }
 
+    fun keep(text: String, options: PageFilterOptions): Boolean {
+        val cleaned = clean(text)
+        if (cleaned.isEmpty()) return false
+        if (options.words.any { isExactMatch(cleaned, it) }) return false
+        if (options.latinEnabled && isLatin(cleaned) && uniqueLetters(cleaned) < options.latinMinLetters) {
+            // Short on different letters, but kept when it is only made of words the user wants to keep.
+            return onlyKeptWords(cleaned, options.keepSet)
+        }
+        return true
+    }
+
     fun apply(page: PageTranslation, options: PageFilterOptions): PageTranslation {
         if (options.words.isEmpty() && !options.latinEnabled) return page
         val kept = page.blocks.filter { keep(it.text, options) }
@@ -81,26 +92,19 @@ object PageFilter {
         return result
     }
 
-    private fun keep(text: String, options: PageFilterOptions): Boolean {
-        val cleaned = clean(text)
-        if (options.words.any { hasWord(cleaned, it) }) return false
-        if (options.latinEnabled && isLatin(cleaned) && uniqueLetters(cleaned) < options.latinMinLetters) {
-            // Short on different letters, but kept when it is only made of words the user wants to keep.
-            return onlyKeptWords(cleaned, options.keepSet)
-        }
-        return true
-    }
-
     /** True when the text has words and every one of them is in [keep]. */
     private fun onlyKeptWords(cleaned: String, keep: Set<String>): Boolean {
         val words = cleaned.split(' ').filter { it.isNotEmpty() }
         return words.isNotEmpty() && words.all { it in keep }
     }
 
-    /** A whole word or phrase. Scripts written without spaces (Chinese, Japanese, Korean) match anywhere. */
-    private fun hasWord(cleaned: String, word: String): Boolean {
-        if (word.any { isUnspaced(it) }) return cleaned.replace(" ", "").contains(word.replace(" ", ""))
-        return Regex("(^| )${Regex.escape(word)}( |$)").containsMatchIn(cleaned)
+    /** Exact match against the whole cleaned text/phrase. */
+    private fun isExactMatch(cleaned: String, target: String): Boolean {
+        if (cleaned.isEmpty() || target.isEmpty()) return false
+        if (target.any { isUnspaced(it) }) {
+            return cleaned.replace(" ", "") == target.replace(" ", "")
+        }
+        return cleaned == target
     }
 
     private fun isUnspaced(ch: Char): Boolean = when (Character.UnicodeScript.of(ch.code)) {
