@@ -19,7 +19,6 @@ class HybridTextRecognizer(
 
     private val appContext = context.applicationContext
     private val paddleRecognizer = PaddleTextRecognizer(appContext, language, forceHorizontal = true)
-    private val rotateMatrix = Matrix()
 
     data class HybridBox(
         val x: Int,
@@ -48,6 +47,20 @@ class HybridTextRecognizer(
     fun recognizeDirect(cropBitmap: Bitmap): String {
         if (cropBitmap.isRecycled || cropBitmap.width < 4 || cropBitmap.height < 4) return ""
         return runPaddleOnCrop(cropBitmap).trim()
+    }
+
+    /**
+     * قراءة قائمة قصّات جاهزة ومعدّلة الزاوية ضمن نفس الجلسة لتقليل تكرار الاستدعاءات.
+     */
+    fun recognizeDirectBatch(cropBitmaps: List<Bitmap>): List<String> {
+        if (cropBitmaps.isEmpty()) return emptyList()
+        return cropBitmaps.map { cropBmp ->
+            if (cropBmp.isRecycled || cropBmp.width < 4 || cropBmp.height < 4) {
+                ""
+            } else {
+                runPaddleOnCrop(cropBmp).trim()
+            }
+        }
     }
 
     /**
@@ -128,9 +141,10 @@ class HybridTextRecognizer(
         return try {
             cropped = Bitmap.createBitmap(bitmap, finalStartX, finalStartY, finalCropW, finalCropH)
             val rotated = if (abs(box.angle) > 1f) {
-                rotateMatrix.reset()
-                rotateMatrix.postRotate(-box.angle, finalCropW / 2f, finalCropH / 2f)
-                Bitmap.createBitmap(cropped, 0, 0, finalCropW, finalCropH, rotateMatrix, true)
+                val localMatrix = Matrix().apply {
+                    postRotate(-box.angle, finalCropW / 2f, finalCropH / 2f)
+                }
+                Bitmap.createBitmap(cropped, 0, 0, finalCropW, finalCropH, localMatrix, true)
             } else {
                 cropped
             }
