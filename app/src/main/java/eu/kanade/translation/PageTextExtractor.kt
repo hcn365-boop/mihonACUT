@@ -7,6 +7,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.SystemClock
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
@@ -47,7 +48,10 @@ class PageTextExtractor(
 ) {
 
     suspend fun extract(bitmap: Bitmap): PageTranslation? {
-        logcat(LogPriority.ERROR) { ">>> OCR branch selected: mode=$mode <<<" }
+        val extractStart = SystemClock.elapsedRealtime()
+        logcat(LogPriority.ERROR) {
+            "[OCR_TRACE] START extract | mode=$mode | lang=$recognizerLanguage | isRtl=$isRtl | img=${bitmap.width}x${bitmap.height}"
+        }
 
         val paddingFactor = AiConfig.translateCollisionPadding
         val page = PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
@@ -56,7 +60,12 @@ class PageTextExtractor(
         when (mode) {
             OcrMode.MLKIT -> {
                 val boxes = extractMlKitBoxesWithFilter(bitmap)
-                if (boxes.isEmpty()) return null
+                if (boxes.isEmpty()) {
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] END extract (EMPTY_MLKIT) | totalMs=${SystemClock.elapsedRealtime() - extractStart}"
+                    }
+                    return null
+                }
                 page.blocks = TextBlockMerger.merge(
                     blocks = boxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -67,9 +76,18 @@ class PageTextExtractor(
                 )
             }
             OcrMode.PADDLE -> {
+                val paddleStart = SystemClock.elapsedRealtime()
                 val image = InputImage.fromBitmap(bitmap, 0)
                 val boxes = paddleBoxes(image)
-                if (boxes.isEmpty()) return null
+                logcat(LogPriority.ERROR) {
+                    "[OCR_TRACE] STEP paddle_full_page | boxes=${boxes.size} | ms=${SystemClock.elapsedRealtime() - paddleStart}"
+                }
+                if (boxes.isEmpty()) {
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] END extract (EMPTY_PADDLE) | totalMs=${SystemClock.elapsedRealtime() - extractStart}"
+                    }
+                    return null
+                }
                 page.blocks = TextBlockMerger.merge(
                     blocks = boxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -82,7 +100,12 @@ class PageTextExtractor(
             OcrMode.HYBRID -> {
                 // 1. تشغيل ML Kit على نسخة رمادية معتدلة التباين ودمج الكتل بدون حل التصادمات حتى تبقى أماكنها كما هي أثناء القص
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
-                if (mlBoxes.isEmpty()) return null
+                if (mlBoxes.isEmpty()) {
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] END extract (HYBRID_EMPTY_MLKIT) | totalMs=${SystemClock.elapsedRealtime() - extractStart}"
+                    }
+                    return null
+                }
 
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxes.map { it.toBlock() },
@@ -92,33 +115,58 @@ class PageTextExtractor(
                     isHybrid = isHybridMode,
                     resolveCollisionsEnabled = false,
                 )
-                if (mergedMlBlocks.isEmpty()) return null
+                if (mergedMlBlocks.isEmpty()) {
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] END extract (HYBRID_EMPTY_AFTER_MERGE) | totalMs=${SystemClock.elapsedRealtime() - extractStart}"
+                    }
+                    return null
+                }
 
                 // 2. إرسال الكتل المدمجة (بمكانها الأصلي) إلى Hybrid/Paddle بعد قص كل منطقة من الصورة الأصلية
+                val hybridCropStart = SystemClock.elapsedRealtime()
                 val ctx = context
                 val recognizedBlocks = if (ctx != null) {
+                    val initStart = SystemClock.elapsedRealtime()
                     val hybridRecognizer = HybridTextRecognizer(ctx, recognizerLanguage)
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] STEP hybrid_recognizer_init | ms=${SystemClock.elapsedRealtime() - initStart} | blocksToCrop=${mergedMlBlocks.size}"
+                    }
                     try {
-                        mergedMlBlocks.mapNotNull { block ->
+                        mergedMlBlocks.mapIndexedNotNull { idx, block ->
+                            val blockStart = SystemClock.elapsedRealtime()
                             val recognizedText = recognizeBlockCrop(
                                 bitmap = bitmap,
                                 block = block,
                                 recognizeCrop = { cropImage -> hybridRecognizer.recognize(cropImage) },
                             )
+                            val blockMs = SystemClock.elapsedRealtime() - blockStart
+                            if (blockMs > 150L) {
+                                logcat(LogPriority.ERROR) {
+                                    "[OCR_TRACE] SLOW_CROP hybrid[$idx/${mergedMlBlocks.size}] | ms=$blockMs | size=${block.width.roundToInt()}x${block.height.roundToInt()} | angle=${block.angle}"
+                                }
+                            }
                             if (recognizedText.isNotBlank()) {
                                 block.copy(text = recognizedText.trim())
                             } else {
+                                logcat(LogPriority.ERROR) {
+                                    "[OCR_TRACE] DROP_EMPTY_HYBRID_CROP idx=$idx | origText='${block.text.take(30)}'"
+                                }
                                 null
                             }
                         }.toMutableList()
                     } catch (e: Exception) {
-                        logcat(LogPriority.ERROR, e) { "Hybrid processing failed, falling back to ML Kit merged blocks" }
+                        logcat(LogPriority.ERROR, e) {
+                            "[OCR_TRACE] ERROR hybrid_recognition_failed | falling back to ML Kit merged blocks (${mergedMlBlocks.size})"
+                        }
                         mergedMlBlocks
                     } finally {
                         hybridRecognizer.close()
                     }
                 } else {
-                    mergedMlBlocks.mapNotNull { block ->
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] STEP hybrid_fallback_paddle_crops | context=null | blocksToCrop=${mergedMlBlocks.size}"
+                    }
+                    mergedMlBlocks.mapIndexedNotNull { idx, block ->
                         val recognizedText = recognizeBlockCrop(
                             bitmap = bitmap,
                             block = block,
@@ -129,31 +177,53 @@ class PageTextExtractor(
                         if (recognizedText.isNotBlank()) {
                             block.copy(text = recognizedText.trim())
                         } else {
+                            logcat(LogPriority.ERROR) {
+                                "[OCR_TRACE] DROP_EMPTY_PADDLE_CROP idx=$idx | origText='${block.text.take(30)}'"
+                            }
                             null
                         }
                     }.toMutableList()
                 }
+                logcat(LogPriority.ERROR) {
+                    "[OCR_TRACE] STEP hybrid_all_crops_done | in=${mergedMlBlocks.size} | out=${recognizedBlocks.size} | ms=${SystemClock.elapsedRealtime() - hybridCropStart}"
+                }
 
                 // 3. تشغيل إصلاح التصادمات كدالة مستقلة قبل النتيجة النهائية لوضع Hybrid
                 if (recognizedBlocks.isNotEmpty()) {
+                    val colStart = SystemClock.elapsedRealtime()
                     TextBlockMerger.resolveCollisions(
                         blocks = recognizedBlocks,
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
                     )
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] STEP hybrid_resolve_collisions | blocks=${recognizedBlocks.size} | ms=${SystemClock.elapsedRealtime() - colStart}"
+                    }
                 }
                 page.blocks = recognizedBlocks
             }
         }
 
+        val totalMs = SystemClock.elapsedRealtime() - extractStart
+        logcat(LogPriority.ERROR) {
+            "[OCR_TRACE] END extract | mode=$mode | finalBlocks=${page.blocks.size} | totalMs=$totalMs"
+        }
         return page.takeIf { it.blocks.isNotEmpty() }
     }
 
     private suspend fun extractMlKitBoxesWithFilter(original: Bitmap): List<OcrBox> {
+        val filterStart = SystemClock.elapsedRealtime()
         val filteredBitmap = createOcrGrayscaleFilterBitmap(original)
+        val filterMs = SystemClock.elapsedRealtime() - filterStart
         return try {
+            val mlStart = SystemClock.elapsedRealtime()
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
-            mlKitBoxes(filteredImage)
+            val boxes = mlKitBoxes(filteredImage)
+            val mlMs = SystemClock.elapsedRealtime() - mlStart
+            logcat(LogPriority.ERROR) {
+                "[OCR_TRACE] STEP mlkit_with_filter | grayFilterMs=$filterMs | mlKitMs=$mlMs | rawBoxes=${boxes.size}"
+            }
+            boxes
         } finally {
             if (filteredBitmap !== original && !filteredBitmap.isRecycled) {
                 filteredBitmap.recycle()
@@ -208,7 +278,12 @@ class PageTextExtractor(
 
         val cropW = endX - startX
         val cropH = endY - startY
-        if (cropW < 4 || cropH < 4) return block.text
+        if (cropW < 4 || cropH < 4) {
+            logcat(LogPriority.ERROR) {
+                "[OCR_TRACE] SKIP_TINY_CROP | size=${cropW}x${cropH} | text='${block.text.take(30)}'"
+            }
+            return block.text
+        }
 
         var cropped: Bitmap? = null
         var rotated: Bitmap? = null
@@ -226,7 +301,9 @@ class PageTextExtractor(
             val cropInput = InputImage.fromBitmap(rotated, 0)
             recognizeCrop(cropInput)
         } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "Failed to crop/recognize merged block at (${block.x}, ${block.y})" }
+            logcat(LogPriority.ERROR, e) {
+                "[OCR_TRACE] ERROR crop_recognize_failed at (${block.x}, ${block.y}) size=${cropW}x${cropH}"
+            }
             block.text
         } finally {
             if (rotated != null && rotated !== cropped && !rotated.isRecycled) {
@@ -294,6 +371,7 @@ internal object TextBlockMerger {
         isHybrid: Boolean = false,
         resolveCollisionsEnabled: Boolean = true,
     ): MutableList<TranslationBlock> {
+        val mergeStart = SystemClock.elapsedRealtime()
         if (blocks.isEmpty()) return mutableListOf()
 
         val filteredBlocks = blocks.mapNotNull { block ->
@@ -303,25 +381,55 @@ internal object TextBlockMerger {
                 .replace(Regex("\\s+"), " ")
                 .trim()
 
-            if (cleanedText.isBlank()) null else block.copy(text = cleanedText)
+            if (cleanedText.isBlank()) {
+                logcat(LogPriority.ERROR) {
+                    "[OCR_TRACE] FILTER_EMPTY_SYMBOLS | orig='${block.text.take(40)}'"
+                }
+                null
+            } else {
+                block.copy(text = cleanedText)
+            }
         }
 
-        if (filteredBlocks.isEmpty()) return mutableListOf()
+        if (filteredBlocks.isEmpty()) {
+            logcat(LogPriority.ERROR) {
+                "[OCR_TRACE] MERGE_ABORT (ALL_EMPTY_AFTER_SYMBOL_CLEAN) | input=${blocks.size}"
+            }
+            return mutableListOf()
+        }
 
+        val filterStart = SystemClock.elapsedRealtime()
         val filterOptions = AiConfig.translation?.filter
         val afterFilterBlocks = if (filterOptions != null) {
-            filteredBlocks.filter { PageFilter.keep(it.text, filterOptions) }
+            filteredBlocks.filter { block ->
+                val kept = PageFilter.keep(block.text, filterOptions)
+                if (!kept) {
+                    logcat(LogPriority.ERROR) {
+                        "[OCR_TRACE] PAGE_FILTER_DROPPED_PRE_MERGE | text='${block.text.take(40)}'"
+                    }
+                }
+                kept
+            }
         } else {
             filteredBlocks
         }
+        val filterMs = SystemClock.elapsedRealtime() - filterStart
 
-        if (afterFilterBlocks.isEmpty()) return mutableListOf()
+        if (afterFilterBlocks.isEmpty()) {
+            logcat(LogPriority.ERROR) {
+                "[OCR_TRACE] MERGE_ABORT (ALL_DROPPED_BY_PAGE_FILTER) | beforeFilter=${filteredBlocks.size} | filterMs=$filterMs"
+            }
+            return mutableListOf()
+        }
 
+        val loopStart = SystemClock.elapsedRealtime()
         val isWebtoon = imgHeight > (imgWidth * 2.0f)
         var currentBlocks = afterFilterBlocks.toMutableList()
         var mergedAny: Boolean
+        var passes = 0
 
         do {
+            passes++
             mergedAny = false
             val nextPassBlocks = mutableListOf<TranslationBlock>()
             val visited = BooleanArray(currentBlocks.size) { false }
@@ -342,6 +450,7 @@ internal object TextBlockMerger {
             }
             currentBlocks = nextPassBlocks
         } while (mergedAny && currentBlocks.size > 1)
+        val loopMs = SystemClock.elapsedRealtime() - loopStart
 
         val mergedBlocks = currentBlocks.mapNotNull { block ->
             if (block.text.trim().isBlank()) null else block
@@ -380,8 +489,17 @@ internal object TextBlockMerger {
             )
         }.toMutableList()
 
+        var collisionMs = 0L
         if (resolveCollisionsEnabled) {
+            val colStart = SystemClock.elapsedRealtime()
             resolveCollisions(expandedBlocks, imgWidth, imgHeight)
+            collisionMs = SystemClock.elapsedRealtime() - colStart
+        }
+
+        logcat(LogPriority.ERROR) {
+            "[OCR_TRACE] STEP merge_summary | raw=${blocks.size} | afterSym=${filteredBlocks.size} | " +
+                "afterFilter=${afterFilterBlocks.size} | mergedOut=${expandedBlocks.size} | passes=$passes | " +
+                "filterMs=$filterMs | mergeLoopMs=$loopMs | collisionMs=$collisionMs | totalMergeMs=${SystemClock.elapsedRealtime() - mergeStart}"
         }
         return expandedBlocks
     }
