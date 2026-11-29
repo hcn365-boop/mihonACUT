@@ -112,10 +112,15 @@ class GoogleTranslator(
         val pending = mutableListOf<TranslationBlock>()
         for (block in valid) {
             val cleaned = cleanSymbols(block.text)
+            if (cleaned.isEmpty()) {
+                block.translation = ""
+                continue
+            }
             cleanedByBlock[block] = cleaned
             val known = cachedPhrase(cleaned)
             if (known != null) translations[block] = known else pending.add(block)
         }
+        if (pending.isEmpty() && translations.isEmpty()) return
 
         // 3. Batches of at most 1700 characters (the text travels inside the address).
         val batches = mutableListOf<MutableList<TranslationBlock>>()
@@ -173,24 +178,42 @@ class GoogleTranslator(
     }
 
     /**
-     * Translates the blocks of one batch in one request and returns one text per block, in order.
-     * If the service merges or splits lines, the batch is cut in two and each half is translated apart, so every
-     * bubble gets its own text and never the text of its neighbour.
+     * Translates the non-empty blocks of one batch in a single request without re-splitting
+     * on line-count mismatch, keeping only non-blank returned lines.
      */
     private suspend fun translateBatch(
         batch: List<TranslationBlock>,
         cleanedByBlock: Map<TranslationBlock, String>,
     ): List<String> {
-        val merged = batch.joinToString("\n") {
-            (cleanedByBlock[it] ?: cleanSymbols(it.text)) + SAFE_SEPARATOR
+        if (batch.isEmpty()) return emptyList()
+
+        val nonEmptyBatch = batch.filter { block ->
+            (cleanedByBlock[block] ?: cleanSymbols(block.text)).isNotBlank()
         }
+        if (nonEmptyBatch.isEmpty()) return List(batch.size) { "" }
+
+        val merged = nonEmptyBatch.joinToString("\n") { block ->
+            (cleanedByBlock[block] ?: cleanSymbols(block.text)) + SAFE_SEPARATOR
+        }
+        if (merged.isBlank()) return List(batch.size) { "" }
+
         val translated = translateText(toLang.code, merged)
         val lines = translated.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.size == batch.size) return lines.map { tidy(it) }
-        if (batch.size == 1) return listOf(tidy(lines.joinToString(" ")))
-        val half = batch.size / 2
-        return translateBatch(batch.subList(0, half), cleanedByBlock) +
-            translateBatch(batch.subList(half, batch.size), cleanedByBlock)
+
+        val nonEmptyResults = List(nonEmptyBatch.size) { index ->
+            val candidate = tidy(lines.getOrNull(index).orEmpty())
+            if (candidate.isNotBlank()) candidate else ""
+        }
+
+        var cursor = 0
+        return batch.map { block ->
+            val cleaned = cleanedByBlock[block] ?: cleanSymbols(block.text)
+            if (cleaned.isBlank()) {
+                ""
+            } else {
+                nonEmptyResults.getOrElse(cursor++) { "" }
+            }
+        }
     }
 
     private fun tidy(text: String): String = text.removeSuffix(".").removeSuffix(" .").trim()
