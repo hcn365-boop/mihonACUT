@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
 import eu.kanade.translation.PageTextExtractor
 import kotlin.math.abs
 import kotlin.math.max
@@ -19,7 +18,6 @@ class HybridTextRecognizer(
     private val tag = "HybridTextRecognizer"
 
     private val appContext = context.applicationContext
-    private val mlKitRecognizer = MlKitTextRecognizer(language)
     private val paddleRecognizer = PaddleTextRecognizer(appContext, language, forceHorizontal = true)
     private val rotateMatrix = Matrix()
 
@@ -39,70 +37,31 @@ class HybridTextRecognizer(
     )
 
     override fun recognize(image: InputImage): String {
-        val results = recognizeWithBoxes(image)
-        return results.joinToString("\n") { it.text }
+        val bitmap = image.bitmapInternal ?: return ""
+        return recognizeDirect(bitmap)
     }
 
-    // دمج كل نتائج Paddle داخل صندوق ML Kit الواحد في فقاعة واحدة
-    fun recognizeWithBoxes(image: InputImage): List<HybridResult> {
+    /**
+     * تشغيل محرك التعرّف مباشرة على منطقة مقصوصة ومعدّلة الزاوية مسبقاً،
+     * دون إعادة تشغيل ML Kit على القصّة الصغيرة.
+     */
+    fun recognizeDirect(cropBitmap: Bitmap): String {
+        if (cropBitmap.isRecycled || cropBitmap.width < 4 || cropBitmap.height < 4) return ""
+        return runPaddleOnCrop(cropBitmap).trim()
+    }
+
+    /**
+     * قص وتدوير مناطق محددة مسبقاً وتشغيل Paddle عليها مباشرة بدون استخدام ML Kit.
+     */
+    fun recognizeBoxes(image: InputImage, boxes: List<HybridBox>): List<HybridResult> {
         val bitmap = image.bitmapInternal ?: return emptyList()
         val results = mutableListOf<HybridResult>()
 
         try {
-            val mlKitResult: Text = mlKitRecognizer.process(image)
-
-            for (block in mlKitResult.textBlocks) {
-                val box = block.boundingBox ?: continue
-                val line = block.lines.firstOrNull()
-                val angle = line?.angle ?: 0f
-
-                // حساب أبعاد الرموز من كل البلوك
-                var symWidthSum = 0.0
-                var symWidthCount = 0
-                var symHeightSum = 0.0
-                var symHeightCount = 0
-
-                for (l in block.lines) {
-                    for (el in l.elements) {
-                        for (sym in el.symbols) {
-                            val symBox = sym.boundingBox ?: continue
-                            symWidthSum += symBox.width().toDouble()
-                            symWidthCount++
-                            symHeightSum += symBox.height().toDouble()
-                            symHeightCount++
-                        }
-                    }
-                }
-
-                val symWidth = if (symWidthCount > 0) {
-                    (symWidthSum / symWidthCount).toFloat().coerceAtLeast(4f)
-                } else {
-                    PageTextExtractor.DEFAULT_SYMBOL
-                }
-
-                val symHeight = if (symHeightCount > 0) {
-                    (symHeightSum / symHeightCount).toFloat().coerceAtLeast(4f)
-                } else {
-                    PageTextExtractor.DEFAULT_SYMBOL
-                }
-
-                val rawBox = HybridBox(
-                    x = box.left,
-                    y = box.top,
-                    width = box.width(),
-                    height = box.height(),
-                    angle = angle,
-                    symWidth = symWidth,
-                    symHeight = symHeight,
-                )
-
-                // قص المنطقة وتدويرها
+            for (rawBox in boxes) {
                 val croppedData = cropAndRotateBox(bitmap, rawBox) ?: continue
-
                 try {
-                    // تشغيل Paddle على المنطقة المقصوصة والمدوّرة
                     val paddleText = runPaddleOnCrop(croppedData.rotated)
-
                     if (paddleText.isNotBlank()) {
                         results.add(
                             HybridResult(
@@ -112,7 +71,6 @@ class HybridTextRecognizer(
                         )
                     }
                 } finally {
-                    // تنظيف الذاكرة في جميع الحالات
                     if (croppedData.rotated !== croppedData.cropped && !croppedData.rotated.isRecycled) {
                         croppedData.rotated.recycle()
                     }
@@ -121,10 +79,9 @@ class HybridTextRecognizer(
                     }
                 }
             }
-
             return results
         } catch (e: Exception) {
-            Log.e(tag, "فشل في تشغيل النظام الهجين", e)
+            Log.e(tag, "فشل في تشغيل النظام الهجين على الصناديق المحددة", e)
             return emptyList()
         }
     }
@@ -143,11 +100,10 @@ class HybridTextRecognizer(
 
         val cropW = endX - startX
         val cropH = endY - startY
-        if (cropW < 10 || cropH < 10) return null
+        if (cropW < 4 || cropH < 4) return null
 
-        // توسيع الصندوق بنسبة 10%
-        val padX = (cropW * 0.10f).toInt()
-        val padY = (cropH * 0.10f).toInt()
+        val padX = (cropW * 0.05f).toInt()
+        val padY = (cropH * 0.05f).toInt()
 
         val finalStartX = max(0, startX - padX)
         val finalStartY = max(0, startY - padY)
@@ -156,7 +112,7 @@ class HybridTextRecognizer(
 
         val finalCropW = finalEndX - finalStartX
         val finalCropH = finalEndY - finalStartY
-        if (finalCropW < 10 || finalCropH < 10) return null
+        if (finalCropW < 4 || finalCropH < 4) return null
 
         val adjustedBox = HybridBox(
             x = finalStartX,
@@ -200,10 +156,9 @@ class HybridTextRecognizer(
 
     override fun close() {
         try {
-            mlKitRecognizer.close()
             paddleRecognizer.close()
         } catch (e: Exception) {
-            Log.e(tag, "خطأ أثناء إغلاق محركات HybridTextRecognizer", e)
+            Log.e(tag, "خطأ أثناء إغلاق محرك Paddle في HybridTextRecognizer", e)
         }
     }
 }
