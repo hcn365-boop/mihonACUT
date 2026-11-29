@@ -45,6 +45,7 @@ class PageTextExtractor(
     private val paddle: (suspend (InputImage) -> List<OcrBox>)?,
     private val context: Context? = null,
     private val recognizerLanguage: TextRecognizerLanguage = TextRecognizerLanguage.JAPANESE,
+    private val session: OcrSession? = null,
 ) {
 
     suspend fun extract(bitmap: Bitmap): PageTranslation? {
@@ -122,68 +123,57 @@ class PageTextExtractor(
                     return null
                 }
 
-                // 2. إرسال الكتل المدمجة (بمكانها الأصلي) إلى Hybrid/Paddle بعد قص كل منطقة من الصورة الأصلية
+                // 2. قراءة كل كتلة مدمجة مباشرة من القصّ دون إعادة تشغيل ML Kit أو إعادة تهيئة المحرك لكل صفحة
                 val hybridCropStart = SystemClock.elapsedRealtime()
+                val activeSession = session
                 val ctx = context
-                val recognizedBlocks = if (ctx != null) {
-                    val initStart = SystemClock.elapsedRealtime()
-                    val hybridRecognizer = HybridTextRecognizer(ctx, recognizerLanguage)
-                    logcat(LogPriority.ERROR) {
-                        "[OCR_TRACE] STEP hybrid_recognizer_init | ms=${SystemClock.elapsedRealtime() - initStart} | blocksToCrop=${mergedMlBlocks.size}"
-                    }
-                    try {
-                        mergedMlBlocks.mapIndexedNotNull { idx, block ->
-                            val blockStart = SystemClock.elapsedRealtime()
-                            val recognizedText = recognizeBlockCrop(
-                                bitmap = bitmap,
-                                block = block,
-                                recognizeCrop = { cropImage -> hybridRecognizer.recognize(cropImage) },
-                            )
-                            val blockMs = SystemClock.elapsedRealtime() - blockStart
-                            if (blockMs > 150L) {
-                                logcat(LogPriority.ERROR) {
-                                    "[OCR_TRACE] SLOW_CROP hybrid[$idx/${mergedMlBlocks.size}] | ms=$blockMs | size=${block.width.roundToInt()}x${block.height.roundToInt()} | angle=${block.angle}"
-                                }
+                var ownedFallbackRecognizer: HybridTextRecognizer? = null
+
+                val recognizedBlocks = try {
+                    val directRecognize: suspend (Bitmap) -> String = when {
+                        activeSession != null -> { cropBmp -> activeSession.recognizeHybridCropDirect(cropBmp) }
+                        ctx != null -> {
+                            val fallback = ownedFallbackRecognizer ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
+                                ownedFallbackRecognizer = it
                             }
-                            if (recognizedText.isNotBlank()) {
-                                block.copy(text = recognizedText.trim())
-                            } else {
-                                logcat(LogPriority.ERROR) {
-                                    "[OCR_TRACE] DROP_EMPTY_HYBRID_CROP idx=$idx | origText='${block.text.take(30)}'"
-                                }
-                                null
-                            }
-                        }.toMutableList()
-                    } catch (e: Exception) {
-                        logcat(LogPriority.ERROR, e) {
-                            "[OCR_TRACE] ERROR hybrid_recognition_failed | falling back to ML Kit merged blocks (${mergedMlBlocks.size})"
+                            { cropBmp -> fallback.recognizeDirect(cropBmp) }
                         }
-                        mergedMlBlocks
-                    } finally {
-                        hybridRecognizer.close()
+                        else -> { cropBmp ->
+                            paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
+                        }
                     }
-                } else {
-                    logcat(LogPriority.ERROR) {
-                        "[OCR_TRACE] STEP hybrid_fallback_paddle_crops | context=null | blocksToCrop=${mergedMlBlocks.size}"
-                    }
+
                     mergedMlBlocks.mapIndexedNotNull { idx, block ->
+                        val blockStart = SystemClock.elapsedRealtime()
                         val recognizedText = recognizeBlockCrop(
                             bitmap = bitmap,
                             block = block,
-                            recognizeCrop = { cropImage ->
-                                paddleBoxes(cropImage).joinToString("\n") { it.text.trim() }
-                            },
+                            recognizeCropBitmap = directRecognize,
                         )
+                        val blockMs = SystemClock.elapsedRealtime() - blockStart
+                        if (blockMs > 150L) {
+                            logcat(LogPriority.ERROR) {
+                                "[OCR_TRACE] SLOW_CROP hybrid[$idx/${mergedMlBlocks.size}] | ms=$blockMs | size=${block.width.roundToInt()}x${block.height.roundToInt()} | angle=${block.angle}"
+                            }
+                        }
                         if (recognizedText.isNotBlank()) {
                             block.copy(text = recognizedText.trim())
                         } else {
                             logcat(LogPriority.ERROR) {
-                                "[OCR_TRACE] DROP_EMPTY_PADDLE_CROP idx=$idx | origText='${block.text.take(30)}'"
+                                "[OCR_TRACE] DROP_EMPTY_HYBRID_CROP idx=$idx | origText='${block.text.take(30)}'"
                             }
                             null
                         }
                     }.toMutableList()
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) {
+                        "[OCR_TRACE] ERROR hybrid_recognition_failed | falling back to ML Kit merged blocks (${mergedMlBlocks.size})"
+                    }
+                    mergedMlBlocks
+                } finally {
+                    ownedFallbackRecognizer?.close()
                 }
+
                 logcat(LogPriority.ERROR) {
                     "[OCR_TRACE] STEP hybrid_all_crops_done | in=${mergedMlBlocks.size} | out=${recognizedBlocks.size} | ms=${SystemClock.elapsedRealtime() - hybridCropStart}"
                 }
@@ -269,7 +259,7 @@ class PageTextExtractor(
     private suspend fun recognizeBlockCrop(
         bitmap: Bitmap,
         block: TranslationBlock,
-        recognizeCrop: suspend (InputImage) -> String,
+        recognizeCropBitmap: suspend (Bitmap) -> String,
     ): String {
         val startX = max(0, block.x.roundToInt())
         val startY = max(0, block.y.roundToInt())
@@ -298,8 +288,7 @@ class PageTextExtractor(
                 cropped
             }
 
-            val cropInput = InputImage.fromBitmap(rotated, 0)
-            recognizeCrop(cropInput)
+            recognizeCropBitmap(rotated)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) {
                 "[OCR_TRACE] ERROR crop_recognize_failed at (${block.x}, ${block.y}) size=${cropW}x${cropH}"
