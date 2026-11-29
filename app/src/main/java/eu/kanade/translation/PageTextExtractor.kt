@@ -395,6 +395,8 @@ class PageTextExtractor(
                     y = interTop,
                     width = interW,
                     height = interH,
+                    symWidth = block.symWidth,
+                    symHeight = block.symHeight,
                     angle = block.angle,
                 )
                 val reText = recognizeBlockCrop(bitmap, overlapBlock, recognizeCropBitmap).trim()
