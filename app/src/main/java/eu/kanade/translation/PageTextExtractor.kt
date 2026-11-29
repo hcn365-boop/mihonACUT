@@ -251,8 +251,8 @@ class PageTextExtractor(
     }
 
     private suspend fun extractMlKitBoxesWithFilter(original: Bitmap): List<OcrBox> {
-        val isLongImage = original.height > LONG_IMAGE_HEIGHT_THRESHOLD ||
-            (original.width > 0 && original.height.toFloat() / original.width.toFloat() > LONG_IMAGE_ASPECT_RATIO)
+        val isLongImage = original.width > 0 &&
+            (original.height.toFloat() / original.width.toFloat()) > LONG_IMAGE_ASPECT_RATIO
 
         if (!isLongImage) {
             return runMlKitOnBitmap(original, offsetY = 0f, tag = "mlkit_with_filter")
@@ -530,7 +530,6 @@ class PageTextExtractor(
     companion object {
         const val DEFAULT_SYMBOL = 15f
         private const val MIN_BOX_PX = 6f
-        private const val LONG_IMAGE_HEIGHT_THRESHOLD = 3600
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
         private const val TILE_HEIGHT = 2800
         private const val TILE_OVERLAP = 320
