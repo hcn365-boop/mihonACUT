@@ -35,7 +35,7 @@ android {
     namespace = "eu.kanade.tachiyomi"
 
     defaultConfig {
-        applicationId = ""com.hcn365.mihonacut""
+        applicationId = "com.hcn365.mihonacut"
 
         versionCode = 34
         versionName = "0.20.4"
