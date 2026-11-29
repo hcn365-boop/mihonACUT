@@ -68,9 +68,12 @@ class OcrSession(
         }
     }
 
-    suspend fun runHybrid(image: InputImage): List<HybridTextRecognizer.HybridResult> {
+    suspend fun runHybrid(
+        image: InputImage,
+        boxes: List<HybridTextRecognizer.HybridBox>,
+    ): List<HybridTextRecognizer.HybridResult> {
         return withContext(Dispatchers.Default) {
-            hybridEngine.value.recognizeWithBoxes(image)
+            hybridEngine.value.recognizeBoxes(image, boxes)
         }
     }
 
