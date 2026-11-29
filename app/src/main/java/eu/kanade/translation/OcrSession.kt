@@ -83,6 +83,13 @@ class OcrSession(
         }
     }
 
+    suspend fun recognizeHybridCropsDirect(cropBitmaps: List<Bitmap>): List<String> {
+        if (cropBitmaps.isEmpty()) return emptyList()
+        return withContext(Dispatchers.Default) {
+            hybridEngine.value.recognizeDirectBatch(cropBitmaps)
+        }
+    }
+
     suspend fun recognizeHybridCrop(
         bitmap: Bitmap,
         x: Float,
