@@ -51,6 +51,7 @@ class OcrSession(
         paddle = if (effectiveMode == OcrMode.MLKIT) null else this::runPaddle,
         context = context,
         recognizerLanguage = language,
+        session = this,
     )
 
     private suspend fun runMlKit(image: InputImage): Text {
@@ -70,6 +71,12 @@ class OcrSession(
     suspend fun runHybrid(image: InputImage): List<HybridTextRecognizer.HybridResult> {
         return withContext(Dispatchers.Default) {
             hybridEngine.value.recognizeWithBoxes(image)
+        }
+    }
+
+    suspend fun recognizeHybridCropDirect(cropBitmap: Bitmap): String {
+        return withContext(Dispatchers.Default) {
+            hybridEngine.value.recognizeDirect(cropBitmap)
         }
     }
 
@@ -105,8 +112,7 @@ class OcrSession(
                     cropped
                 }
 
-                val cropInput = InputImage.fromBitmap(rotated, 0)
-                hybridEngine.value.recognize(cropInput)
+                hybridEngine.value.recognizeDirect(rotated)
             } catch (e: Exception) {
                 Log.e("OcrSession", "Failed to recognize hybrid crop at ($x, $y)", e)
                 fallbackText
