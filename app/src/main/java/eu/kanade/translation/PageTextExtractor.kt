@@ -131,14 +131,19 @@ class PageTextExtractor(
 
                 val recognizedBlocks = try {
                     val directRecognize: suspend (Bitmap) -> String = when {
-                        activeSession != null -> { cropBmp -> activeSession.recognizeHybridCropDirect(cropBmp) }
+                        activeSession != null -> { cropBmp: Bitmap ->
+                            activeSession.recognizeHybridCropDirect(cropBmp)
+                        }
                         ctx != null -> {
-                            val fallback = ownedFallbackRecognizer ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
+                            val fallbackRecognizer = ownedFallbackRecognizer ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
                                 ownedFallbackRecognizer = it
                             }
-                            { cropBmp -> fallback.recognizeDirect(cropBmp) }
+                            val recognizeWithFallback: suspend (Bitmap) -> String = { cropBmp ->
+                                fallbackRecognizer.recognizeDirect(cropBmp)
+                            }
+                            recognizeWithFallback
                         }
-                        else -> { cropBmp ->
+                        else -> { cropBmp: Bitmap ->
                             paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
                         }
                     }
