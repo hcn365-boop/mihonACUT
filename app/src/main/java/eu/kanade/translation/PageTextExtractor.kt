@@ -99,7 +99,7 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 1. تشغيل ML Kit على نسخة رمادية معتدلة التباين ودمج الكتل بدون حل التصادمات حتى تبقى أماكنها كما هي أثناء القص
+                // 1. استدعاء ML Kit مرة واحدة فقط على الصفحة الكاملة لتحديد أماكن الكتل ودمجها دون حل التصادمات قبل القص
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
                 if (mlBoxes.isEmpty()) {
                     logcat(LogPriority.ERROR) {
