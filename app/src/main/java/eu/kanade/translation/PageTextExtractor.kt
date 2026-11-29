@@ -308,8 +308,17 @@ internal object TextBlockMerger {
 
         if (filteredBlocks.isEmpty()) return mutableListOf()
 
+        val filterOptions = AiConfig.translation?.filter
+        val afterFilterBlocks = if (filterOptions != null) {
+            filteredBlocks.filter { PageFilter.keep(it.text, filterOptions) }
+        } else {
+            filteredBlocks
+        }
+
+        if (afterFilterBlocks.isEmpty()) return mutableListOf()
+
         val isWebtoon = imgHeight > (imgWidth * 2.0f)
-        var currentBlocks = filteredBlocks.toMutableList()
+        var currentBlocks = afterFilterBlocks.toMutableList()
         var mergedAny: Boolean
 
         do {
