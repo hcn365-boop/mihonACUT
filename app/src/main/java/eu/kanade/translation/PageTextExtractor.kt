@@ -128,7 +128,7 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 1. استدعاء ML Kit مرة واحدة فقط على الصفحة الكاملة لتحديد أماكن الكتل ودمجها دون حل التصادمات قبل القص
+                // 1. استدعاء ML Kit (مع التقطيع الرأسي التلقائي للصور الطويلة) لتحديد أماكن الكتل ودمجها على إحداثيات الصورة الكاملة
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
                 if (mlBoxes.isEmpty()) {
                     logcat(LogPriority.ERROR) {
@@ -152,7 +152,7 @@ class PageTextExtractor(
                     return null
                 }
 
-                // 2. قراءة الكتل المدمجة بتوازٍ محدود (2 خيوط) لتسريع القراءة دون استهلاك مفرط للذاكرة
+                // 2. قص الكتل المدمجة من الصورة الأصلية وإعادة تشغيل OCR عليها (مع دعم القراءة المتكررة عند التداخل)
                 val hybridCropStart = SystemClock.elapsedRealtime()
                 val activeSession = session
                 val ctx = context
@@ -183,9 +183,13 @@ class PageTextExtractor(
                             async(Dispatchers.Default) {
                                 semaphore.withPermit {
                                     val blockStart = SystemClock.elapsedRealtime()
-                                    val recognizedText = recognizeBlockCrop(
+                                    val overlappingBlocks = mergedMlBlocks.filterIndexed { otherIdx, other ->
+                                        otherIdx != idx && blocksOverlap(block, other)
+                                    }
+                                    val recognizedText = recognizeBlockCropWithOverlapReOcr(
                                         bitmap = bitmap,
                                         block = block,
+                                        overlappingBlocks = overlappingBlocks,
                                         recognizeCropBitmap = directRecognize,
                                     )
                                     val blockMs = SystemClock.elapsedRealtime() - blockStart
@@ -247,22 +251,163 @@ class PageTextExtractor(
     }
 
     private suspend fun extractMlKitBoxesWithFilter(original: Bitmap): List<OcrBox> {
+        val isLongImage = original.height > LONG_IMAGE_HEIGHT_THRESHOLD ||
+            (original.width > 0 && original.height.toFloat() / original.width.toFloat() > LONG_IMAGE_ASPECT_RATIO)
+
+        if (!isLongImage) {
+            return runMlKitOnBitmap(original, offsetY = 0f, tag = "mlkit_with_filter")
+        }
+
+        val tileStart = SystemClock.elapsedRealtime()
+        val ranges = buildVerticalTileRanges(original.height, TILE_HEIGHT, TILE_OVERLAP)
+        val allBoxes = mutableListOf<OcrBox>()
+
+        for ((tileIdx, range) in ranges.withIndex()) {
+            val top = range.first
+            val bottom = range.last
+            val tileH = bottom - top
+            if (tileH < MIN_BOX_PX.toInt()) continue
+
+            var tileBitmap: Bitmap? = null
+            try {
+                tileBitmap = Bitmap.createBitmap(original, 0, top, original.width, tileH)
+                val tileBoxes = runMlKitOnBitmap(
+                    sourceBitmap = tileBitmap,
+                    offsetY = top.toFloat(),
+                    tag = "mlkit_tile[$tileIdx/${ranges.size} y=$top..$bottom]",
+                )
+                allBoxes.addAll(tileBoxes)
+            } finally {
+                if (tileBitmap != null && tileBitmap !== original && !tileBitmap.isRecycled) {
+                    tileBitmap.recycle()
+                }
+            }
+        }
+
+        val deduped = deduplicateTileBoxes(allBoxes)
+        logcat(LogPriority.ERROR) {
+            "[OCR_TRACE] STEP mlkit_tiled_done | tiles=${ranges.size} | rawBoxes=${allBoxes.size} | deduped=${deduped.size} | ms=${SystemClock.elapsedRealtime() - tileStart}"
+        }
+        return deduped
+    }
+
+    private suspend fun runMlKitOnBitmap(
+        sourceBitmap: Bitmap,
+        offsetY: Float,
+        tag: String,
+    ): List<OcrBox> {
         val filterStart = SystemClock.elapsedRealtime()
-        val filteredBitmap = createOcrGrayscaleFilterBitmap(original)
+        val filteredBitmap = createOcrGrayscaleFilterBitmap(sourceBitmap)
         val filterMs = SystemClock.elapsedRealtime() - filterStart
         return try {
             val mlStart = SystemClock.elapsedRealtime()
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
-            val boxes = mlKitBoxes(filteredImage)
+            val boxes = mlKitBoxes(filteredImage).map { box ->
+                if (offsetY != 0f) box.copy(y = box.y + offsetY) else box
+            }
             val mlMs = SystemClock.elapsedRealtime() - mlStart
             logcat(LogPriority.ERROR) {
-                "[OCR_TRACE] STEP mlkit_with_filter | grayFilterMs=$filterMs | mlKitMs=$mlMs | rawBoxes=${boxes.size}"
+                "[OCR_TRACE] STEP $tag | grayFilterMs=$filterMs | mlKitMs=$mlMs | rawBoxes=${boxes.size}"
             }
             boxes
         } finally {
-            if (filteredBitmap !== original && !filteredBitmap.isRecycled) {
+            if (filteredBitmap !== sourceBitmap && !filteredBitmap.isRecycled) {
                 filteredBitmap.recycle()
             }
+        }
+    }
+
+    private fun buildVerticalTileRanges(totalHeight: Int, tileHeight: Int, overlap: Int): List<IntRange> {
+        if (totalHeight <= tileHeight) return listOf(0 until totalHeight)
+        val safeOverlap = overlap.coerceIn(0, (tileHeight * 0.4f).toInt())
+        val step = max(1, tileHeight - safeOverlap)
+        val ranges = mutableListOf<IntRange>()
+        var start = 0
+        while (start < totalHeight) {
+            val end = min(totalHeight, start + tileHeight)
+            ranges.add(start until end)
+            if (end >= totalHeight) break
+            start += step
+        }
+        return ranges
+    }
+
+    private fun deduplicateTileBoxes(boxes: List<OcrBox>): List<OcrBox> {
+        if (boxes.size <= 1) return boxes
+        val sorted = boxes.sortedByDescending { it.width * it.height }
+        val kept = mutableListOf<OcrBox>()
+
+        for (candidate in sorted) {
+            val isDuplicate = kept.any { existing ->
+                val interLeft = max(existing.x, candidate.x)
+                val interTop = max(existing.y, candidate.y)
+                val interRight = min(existing.x + existing.width, candidate.x + candidate.width)
+                val interBottom = min(existing.y + existing.height, candidate.y + candidate.height)
+                val interW = max(0f, interRight - interLeft)
+                val interH = max(0f, interBottom - interTop)
+                val interArea = interW * interH
+                if (interArea <= 0f) return@any false
+
+                val candArea = max(1f, candidate.width * candidate.height)
+                val existingArea = max(1f, existing.width * existing.height)
+                val minArea = min(candArea, existingArea)
+                val unionArea = max(1f, candArea + existingArea - interArea)
+                val iou = interArea / unionArea
+                val overlapOfSmaller = interArea / minArea
+
+                iou >= 0.45f || overlapOfSmaller >= 0.75f
+            }
+            if (!isDuplicate) {
+                kept.add(candidate)
+            }
+        }
+        return kept
+    }
+
+    private fun blocksOverlap(a: TranslationBlock, b: TranslationBlock): Boolean {
+        return a.x < b.x + b.width &&
+            a.x + a.width > b.x &&
+            a.y < b.y + b.height &&
+            a.y + a.height > b.y
+    }
+
+    private suspend fun recognizeBlockCropWithOverlapReOcr(
+        bitmap: Bitmap,
+        block: TranslationBlock,
+        overlappingBlocks: List<TranslationBlock>,
+        recognizeCropBitmap: suspend (Bitmap) -> String,
+    ): String {
+        val primaryText = recognizeBlockCrop(bitmap, block, recognizeCropBitmap)
+        if (overlappingBlocks.isEmpty()) return primaryText
+
+        val overlapParts = mutableListOf<String>()
+        for (other in overlappingBlocks) {
+            val interLeft = max(block.x, other.x)
+            val interTop = max(block.y, other.y)
+            val interRight = min(block.x + block.width, other.x + other.width)
+            val interBottom = min(block.y + block.height, other.y + other.height)
+            val interW = interRight - interLeft
+            val interH = interBottom - interTop
+            if (interW >= 4f && interH >= 4f) {
+                val overlapBlock = TranslationBlock(
+                    text = block.text,
+                    x = interLeft,
+                    y = interTop,
+                    width = interW,
+                    height = interH,
+                    angle = block.angle,
+                )
+                val reText = recognizeBlockCrop(bitmap, overlapBlock, recognizeCropBitmap).trim()
+                if (reText.isNotBlank() && !primaryText.contains(reText, ignoreCase = true)) {
+                    overlapParts.add(reText)
+                }
+            }
+        }
+
+        return if (overlapParts.isEmpty()) {
+            primaryText
+        } else {
+            (listOf(primaryText.trim()) + overlapParts).filter { it.isNotBlank() }.joinToString(" ")
         }
     }
 
@@ -360,8 +505,33 @@ class PageTextExtractor(
         y = y,
     )
 
+    private fun OcrBox.copy(
+        text: String = this.text,
+        x: Float = this.x,
+        y: Float = this.y,
+        width: Float = this.width,
+        height: Float = this.height,
+        symWidth: Float = this.symWidth,
+        symHeight: Float = this.symHeight,
+        angle: Float = this.angle,
+    ) = OcrBox(
+        text = text,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        symWidth = symWidth,
+        symHeight = symHeight,
+        angle = angle,
+    )
+
     companion object {
         const val DEFAULT_SYMBOL = 15f
+        private const val MIN_BOX_PX = 6f
+        private const val LONG_IMAGE_HEIGHT_THRESHOLD = 3600
+        private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
+        private const val TILE_HEIGHT = 2800
+        private const val TILE_OVERLAP = 320
 
         fun isRtlLanguage(language: String): Boolean = language.lowercase().let {
             it.contains("ja") || it.contains("ko") || it.contains("zh") || it.contains("ar")
