@@ -1,6 +1,5 @@
 package eu.kanade.translation.recognizer
 
-import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -12,28 +11,22 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 
-// كلاس بيانات لحفظ إحداثيات نصوص ML Kit للترتيب الذكي
 data class MlKitTextBlock(
     val text: String,
     val x: Float,
     val y: Float,
     val width: Float,
-    val height: Float
+    val height: Float,
 )
 
 class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextRecognizer {
 
-    private val TAG = "MlKitTextRecognizer"
-
-    // تحديد ما إذا كانت اللغة تستخدم مسافات بين الكلمات أم لا
     private val usesWordSpaces: Boolean
         get() = language != TextRecognizerLanguage.JAPANESE &&
             language != TextRecognizerLanguage.CHINESE
-
-    init {
-        Log.d(TAG, "Initializing TextRecognizer for language: $language")
-    }
 
     private val recognizer = TextRecognition.getClient(
         when (language.script) {
@@ -45,7 +38,6 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
     )
 
     override fun recognize(image: InputImage): String {
-        Log.d(TAG, "Starting recognize(image) method")
         val mlKitResult = process(image)
 
         val rawBlocks = mutableListOf<MlKitTextBlock>()
@@ -58,8 +50,8 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
                         x = boundingBox.left.toFloat(),
                         y = boundingBox.top.toFloat(),
                         width = boundingBox.width().toFloat(),
-                        height = boundingBox.height().toFloat()
-                    )
+                        height = boundingBox.height().toFloat(),
+                    ),
                 )
             }
         }
@@ -69,54 +61,20 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
     }
 
     fun process(image: InputImage): Text {
-        Log.d(TAG, "Starting process(image) method")
         return try {
-            val result = Tasks.await<Text>(recognizer.process(image))
-            Log.d(TAG, "Text processing completed successfully")
-
-            // === استخراج وترتيب النصوص للطباعة في اللوج (PADDLE_TEXT) ===
-            val rawBlocks = mutableListOf<MlKitTextBlock>()
-            for (block in result.textBlocks) {
-                val boundingBox = block.boundingBox
-                if (boundingBox != null && block.text.isNotBlank()) {
-                    rawBlocks.add(
-                        MlKitTextBlock(
-                            text = block.text.trim(),
-                            x = boundingBox.left.toFloat(),
-                            y = boundingBox.top.toFloat(),
-                            width = boundingBox.width().toFloat(),
-                            height = boundingBox.height().toFloat()
-                        )
-                    )
-                }
-            }
-
-            val finalBlocks = mergeBlocksIntelligently(rawBlocks)
-            val extractedText = finalBlocks.joinToString("\n") { it.text }
-
-            if (extractedText.isNotBlank()) {
-                Log.e("PADDLE_TEXT", "TEXT = \n$extractedText")
-            } else {
-                Log.e("PADDLE_TEXT", "TEXT = [لا يوجد نص]")
-            }
-            // =========================================================
-
-            result
+            Tasks.await<Text>(recognizer.process(image))
         } catch (e: Exception) {
-            Log.e(TAG, "Error during text processing: ${e.message}", e)
+            logcat(LogPriority.ERROR) { "ML Kit text recognition failed: ${e.message}" }
             throw e
         }
     }
 
-    // خوارزمية الترتيب والدمج الذكي للحفاظ على سياق فقاعات الحوار
     private fun mergeBlocksIntelligently(blocks: List<MlKitTextBlock>): List<MlKitTextBlock> {
         if (blocks.isEmpty()) return emptyList()
 
-        // ترتيب مبدئي عمودي
         val sortedBlocks = blocks.sortedBy { it.y }
         val lines = mutableListOf<MutableList<MlKitTextBlock>>()
 
-        // تجميع الكتل في أسطر بناءً على التداخل العمودي
         for (block in sortedBlocks) {
             var placed = false
             for (line in lines) {
@@ -138,7 +96,6 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
 
         val intermediateBlocks = mutableListOf<MlKitTextBlock>()
 
-        // دمج الكتل المتقاربة أفقياً في نفس السطر
         for (line in lines) {
             line.sortBy { it.x }
             var current = line.first()
@@ -157,8 +114,7 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
                 val spaceThreshold = estimatedCharWidth * 3.0f
 
                 if (horizontalGap < mergeThreshold) {
-                    val separator = if (usesWordSpaces) "" else ""
-                    current = mergeTwoBlocks(current, next, separator)
+                    current = mergeTwoBlocks(current, next, "")
                 } else if (usesWordSpaces && horizontalGap < spaceThreshold) {
                     current = mergeTwoBlocks(current, next, " ")
                 } else if (horizontalGap < current.height * 1.2f && !usesWordSpaces) {
@@ -171,7 +127,6 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
             intermediateBlocks.add(current)
         }
 
-        // تمريرة دمج نهائية للأسطر
         val finalLines = mutableListOf<MutableList<MlKitTextBlock>>()
         for (block in intermediateBlocks.sortedBy { it.y }) {
             var placed = false
@@ -211,12 +166,11 @@ class MlKitTextRecognizer(override val language: TextRecognizerLanguage) : TextR
             x = newX,
             y = newY,
             width = newMaxX - newX,
-            height = newMaxY - newY
+            height = newMaxY - newY,
         )
     }
 
     override fun close() {
-        Log.d(TAG, "Closing TextRecognizer")
         recognizer.close()
     }
 }
