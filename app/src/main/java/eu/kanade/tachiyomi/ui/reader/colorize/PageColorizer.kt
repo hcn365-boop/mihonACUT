@@ -24,8 +24,10 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +75,12 @@ object PageColorizer {
     private val upscaleMutex = Mutex()
     private val colorizeMutex = Mutex()
     private val prefetchChromaMutex = Mutex()
+
+    /**
+     * Pages being processed by the background prefetch, keyed by cache name. A display request for the same
+     * page waits for it instead of running the same upscale/colorize work a second time.
+     */
+    private val prefetchInFlight = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private class EngineManager<T : Closeable>(private val maxEntries: Int = 2) {
         private val sessions = object : LinkedHashMap<String, T>(16, 0.75f, true) {
@@ -222,6 +230,9 @@ object PageColorizer {
         val totalStartMs = SystemClock.elapsedRealtime()
         logcat(LogPriority.DEBUG) { "[Perf] START -> PageColorizer.run(display=$display, translate=$translate)" }
 
+        var flightKey: String? = null
+        var flight: CompletableDeferred<Unit>? = null
+
         try {
             if (display && !AiConfig.isPost && AiConfig.usePostProcessed() && PostProcessStore.maybeHasResults) {
                 val original = logStep("postProcess.readBytes") { source.peek().readByteArray() }
@@ -297,6 +308,20 @@ object PageColorizer {
                     AiConfig.forceTranslate(MangaTranslationContext.mangaId).toString(),
                 )
                 "${baseName}_T$key"
+            }
+
+            val flightId = finalName ?: baseName
+            if (display) {
+                // A prefetch is already working on this exact page: wait for it, then reuse its cached results.
+                prefetchInFlight[flightId]?.let { pending ->
+                    logStep("waitPrefetch(hash=$imageHash)") { pending.await() }
+                }
+            } else {
+                val mine = CompletableDeferred<Unit>()
+                if (prefetchInFlight.putIfAbsent(flightId, mine) == null) {
+                    flightKey = flightId
+                    flight = mine
+                }
             }
 
             if (display && finalName != null) {
@@ -503,6 +528,12 @@ object PageColorizer {
                 }
             }
         } finally {
+            val ownedFlight = flight
+            val ownedKey = flightKey
+            if (ownedFlight != null && ownedKey != null) {
+                prefetchInFlight.remove(ownedKey, ownedFlight)
+                ownedFlight.complete(Unit)
+            }
             logcat(LogPriority.DEBUG) { "[Perf] END   -> PageColorizer.run(display=$display) total=${SystemClock.elapsedRealtime() - totalStartMs}ms" }
         }
     }
@@ -763,16 +794,17 @@ object PageColorizer {
             val appContext = context.applicationContext
             val hasAlpha = target.hasAlpha()
             val cacheTarget = cacheFile(appContext, finalName)
-            ioScope.launch {
-                runCatching {
-                    if (!result.isRecycled) {
-                        val bytes = encode(result, hasAlpha, "cacheFinalAsync")
-                        saveCachedPage(cacheTarget, bytes)
-                    }
-                }
-            }
 
             if (retainBitmapForDisplay && !result.isRecycled) {
+                // The caller keeps showing this bitmap, so the cache write happens in the background.
+                ioScope.launch {
+                    runCatching {
+                        if (!result.isRecycled) {
+                            val bytes = encode(result, hasAlpha, "cacheFinalAsync")
+                            saveCachedPage(cacheTarget, bytes)
+                        }
+                    }
+                }
                 retained = result
                 return RunOutcome(
                     displayResult = DisplayResult.DirectBitmap(result),
@@ -780,7 +812,10 @@ object PageColorizer {
                 )
             }
 
+            // Background work: encode once, save it, and hand the same bytes back. (The bitmap is recycled below,
+            // so it must not be encoded from another coroutine.)
             val encoded = logStep("5c.encodeTranslated") { encode(result, hasAlpha, "drawTranslation") }
+            runCatching { saveCachedPage(cacheTarget, encoded) }
             return RunOutcome(DisplayResult.Source(Buffer().write(encoded)))
         } finally {
             if (drawn != null && drawn !== retained) {
@@ -835,9 +870,34 @@ object PageColorizer {
 
     private fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 
+    /** True if any pixel of [bitmap] is not fully opaque. Scans in bands so it needs little memory. */
+    private fun hasTransparentPixels(bitmap: Bitmap): Boolean {
+        if (!bitmap.hasAlpha()) return false
+        return try {
+            val width = bitmap.width
+            val height = bitmap.height
+            val bandRows = 64
+            val band = IntArray(width * bandRows)
+            var y = 0
+            while (y < height) {
+                val rows = minOf(bandRows, height - y)
+                bitmap.getPixels(band, 0, width, 0, y, width, rows)
+                for (i in 0 until width * rows) {
+                    if ((band[i] ushr 24) != 0xFF) return true
+                }
+                y += rows
+            }
+            false
+        } catch (e: Throwable) {
+            true // when unsure, keep the lossless format
+        }
+    }
+
     private fun encode(bitmap: Bitmap, hasAlpha: Boolean, tag: String = "encode"): ByteArray {
         val startMs = SystemClock.elapsedRealtime()
-        val format = if (hasAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        // PNG only when some pixel is really transparent. Bitmaps made with Bitmap.createBitmap() are flagged
+        // hasAlpha even when fully opaque, and PNG of a full page costs ~2.4 s and ~5 MB versus a fraction of that for JPEG.
+        val format = if (hasAlpha && hasTransparentPixels(bitmap)) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         val output = ByteArrayOutputStream()
         bitmap.compress(format, JPEG_QUALITY, output)
         val bytes = output.toByteArray()
