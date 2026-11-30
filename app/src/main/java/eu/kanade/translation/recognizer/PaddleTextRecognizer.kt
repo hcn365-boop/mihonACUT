@@ -8,23 +8,22 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.util.Log
-import com.google.mlkit.vision.common.InputImage
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import com.google.mlkit.vision.common.InputImage
+import eu.kanade.translation.PaddleSupport
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.collections.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.collections.ArrayDeque
-import tachiyomi.core.common.util.system.logcat
 import logcat.LogPriority
-import eu.kanade.translation.PaddleSupport
+import tachiyomi.core.common.util.system.logcat
 
 data class PaddleTextBlock(
     val text: String,
@@ -32,23 +31,22 @@ data class PaddleTextBlock(
     val x: Float,
     val y: Float,
     val width: Float,
-    val height: Float
+    val height: Float,
 )
 
 data class TextBox(
     val minX: Int,
     val minY: Int,
     val maxX: Int,
-    val maxY: Int
+    val maxY: Int,
 )
 
 class PaddleTextRecognizer(
     private val context: Context,
     override val language: TextRecognizerLanguage,
-    private val forceHorizontal: Boolean = false // إذا كانت true (عبر Hybrid)، نجبرها أفقياً، وإلا فنعتمد على اللغة
+    private val forceHorizontal: Boolean = false,
 ) : TextRecognizer {
 
-    private val TAG = "PaddleTextRecognizer"
     private var ortEnvironment: OrtEnvironment? = null
     private var detSession: OrtSession? = null
     private var recSession: OrtSession? = null
@@ -59,71 +57,47 @@ class PaddleTextRecognizer(
             language != TextRecognizerLanguage.CHINESE
 
     init {
-        Log.d(TAG, "Initializing PaddleTextRecognizer for language: $language, forceHorizontal: $forceHorizontal")
         try {
             ortEnvironment = OrtEnvironment.getEnvironment()
 
-            Log.d(TAG, "Loading detection model...")
             val detModel = context.assets.open("paddleocr/det_model.onnx").readBytes()
             val detOptions = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(4)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             }
             detSession = ortEnvironment?.createSession(detModel, detOptions)
-            Log.d(TAG, "Detection model loaded successfully.")
 
             val own = PaddleSupport.ownFiles(context, language)
             val recModelPath = own?.first ?: "paddleocr/rec_en_model.onnx"
             val dictPath = own?.second ?: "paddleocr/en_dict.txt"
 
-            Log.d(TAG, "Loading recognition model from $recModelPath...")
             val recModel = context.assets.open(recModelPath).readBytes()
             val recOptions = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(4)
             }
             recSession = ortEnvironment?.createSession(recModel, recOptions)
-            Log.d(TAG, "Recognition model loaded successfully.")
 
-            Log.d(TAG, "Loading comprehensive multilingual dictionary from $dictPath...")
             BufferedReader(InputStreamReader(context.assets.open(dictPath))).use { reader ->
                 dictionary.add("blank")
                 reader.forEachLine { line -> dictionary.add(line) }
             }
-            Log.d(TAG, "Dictionary loaded with ${dictionary.size} entries.")
-
-            Log.i(TAG, "تم تهيئة PaddleOCR بنجاح للغة: ${language.name}")
-            logcat(LogPriority.INFO) { "تم تهيئة PaddleOCR بنجاح للغة: ${language.name}" }
-
         } catch (e: Exception) {
-            Log.e(TAG, "فشل في تحميل نماذج ONNX أو القاموس", e)
-            logcat(LogPriority.ERROR, e) { "فشل في تحميل نماذج ONNX لـ PaddleOCR" }
+            logcat(LogPriority.ERROR) { "PaddleOCR initialization failed for ${language.name}: ${e.message}" }
         }
     }
 
     override fun recognize(image: InputImage): String {
-        Log.d(TAG, "Starting recognize(image) method")
-        val result = process(image).joinToString("\n") { it.text }
-        Log.d(TAG, "recognize(image) finished processing")
-        return result
+        return process(image).joinToString("\n") { it.text }
     }
 
     fun process(image: InputImage): List<PaddleTextBlock> {
-        Log.d(TAG, "Starting process(image) method")
-        val bitmap = image.bitmapInternal ?: run {
-            Log.w(TAG, "Image bitmap is null, returning empty list")
-            return emptyList()
-        }
-
-        Log.d(TAG, "Calling detectTextBoxes...")
+        val bitmap = image.bitmapInternal ?: return emptyList()
         val boxes = detectTextBoxes(bitmap)
-        Log.d(TAG, "detectTextBoxes returned ${boxes.size} boxes")
-
         if (boxes.isEmpty()) return emptyList()
 
         val resultBlocks = mutableListOf<PaddleTextBlock>()
 
-        Log.d(TAG, "Processing each detected box for text recognition...")
-        for ((index, box) in boxes.withIndex()) {
+        for (box in boxes) {
             val cropW = box.maxX - box.minX
             val cropH = box.maxY - box.minY
             if (cropW < 12 || cropH < 12) continue
@@ -148,8 +122,6 @@ class PaddleTextRecognizer(
 
                 val (text, confidence) = recognizeCrop(preprocessedCrop)
 
-                Log.d(TAG, "Raw Text [Box $index]: '$text' | Conf: $confidence")
-
                 if (deskewedCrop != crop) deskewedCrop.recycle()
                 if (preprocessedCrop != deskewedCrop) preprocessedCrop.recycle()
 
@@ -161,28 +133,18 @@ class PaddleTextRecognizer(
                             x = startX.toFloat(),
                             y = startY.toFloat(),
                             width = newCropW.toFloat(),
-                            height = newCropH.toFloat()
-                        )
+                            height = newCropH.toFloat(),
+                        ),
                     )
-                } else {
-                    Log.d(TAG, "Rejected by isValidText [Box $index]: '$text'")
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "خطأ في قص الصورة للصندوق $index", e)
+                logcat(LogPriority.ERROR) { "PaddleOCR crop recognition failed: ${e.message}" }
             } finally {
                 crop?.recycle()
             }
         }
 
-        Log.d(TAG, "Calling mergeBlocksIntelligently to merge ${resultBlocks.size} blocks...")
-        val finalBlocks = mergeBlocksIntelligently(resultBlocks)
-
-        val extractedText = finalBlocks.joinToString("\n") { it.text }
-        if (extractedText.isNotBlank()) {
-            Log.e("PADDLE_TEXT", "TEXT = \n$extractedText")
-        }
-
-        return finalBlocks
+        return mergeBlocksIntelligently(resultBlocks)
     }
 
     private fun detectTextBoxes(bitmap: Bitmap): List<TextBox> {
@@ -214,7 +176,7 @@ class PaddleTextRecognizer(
 
             val outputValue = result?.get(0) ?: return emptyList()
             val outputTensor = outputValue as? OnnxTensor ?: return emptyList()
-            
+
             val shape = outputTensor.info.shape
             if (shape.size < 4) return emptyList()
 
@@ -227,9 +189,8 @@ class PaddleTextRecognizer(
             val scaleY = bitmap.height.toFloat() / targetH
 
             extractAndUnclipBoxesSafe(values, mapW, mapH, threshold = 0.4f, minArea = 30, scaleX, scaleY, bitmap.width, bitmap.height)
-
         } catch (e: Exception) {
-            Log.e(TAG, "خطأ في مرحلة الـ Detection", e)
+            logcat(LogPriority.ERROR) { "PaddleOCR detection failed: ${e.message}" }
             emptyList()
         } finally {
             resized?.recycle()
@@ -247,7 +208,7 @@ class PaddleTextRecognizer(
         scaleX: Float,
         scaleY: Float,
         maxWidth: Int,
-        maxHeight: Int
+        maxHeight: Int,
     ): List<TextBox> {
         val visited = BooleanArray(w * h)
         val rawBoxes = mutableListOf<TextBox>()
@@ -258,8 +219,10 @@ class PaddleTextRecognizer(
                 val idx = y * w + x
                 if (visited[idx] || map[idx] < threshold) continue
 
-                var minX = x; var maxX = x
-                var minY = y; var maxY = y
+                var minX = x
+                var maxX = x
+                var minY = y
+                var maxY = y
                 var area = 0
 
                 val queue = ArrayDeque<Pair<Int, Int>>()
@@ -283,7 +246,7 @@ class PaddleTextRecognizer(
                         Pair(cx - 1, cy - 1),
                         Pair(cx + 1, cy - 1),
                         Pair(cx - 1, cy + 1),
-                        Pair(cx + 1, cy + 1)
+                        Pair(cx + 1, cy + 1),
                     )
                     for ((nx, ny) in neighbors) {
                         if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue
@@ -340,7 +303,7 @@ class PaddleTextRecognizer(
                         min(cur.minX, other.minX),
                         min(cur.minY, other.minY),
                         max(cur.maxX, other.maxX),
-                        max(cur.maxY, other.maxY)
+                        max(cur.maxY, other.maxY),
                     )
                     used[j] = true
                 }
@@ -380,12 +343,14 @@ class PaddleTextRecognizer(
 
             val contrastScale = 1.15f
             val contrastTranslate = 5f
-            val colorMatrix = ColorMatrix(floatArrayOf(
-                contrastScale, 0f, 0f, 0f, contrastTranslate,
-                0f, contrastScale, 0f, 0f, contrastTranslate,
-                0f, 0f, contrastScale, 0f, contrastTranslate,
-                0f, 0f, 0f, 1f, 0f
-            ))
+            val colorMatrix = ColorMatrix(
+                floatArrayOf(
+                    contrastScale, 0f, 0f, 0f, contrastTranslate,
+                    0f, contrastScale, 0f, 0f, contrastTranslate,
+                    0f, 0f, contrastScale, 0f, contrastTranslate,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            )
             paint.colorFilter = ColorMatrixColorFilter(colorMatrix)
             canvas.drawBitmap(bitmap, 0f, 0f, paint)
 
@@ -393,8 +358,7 @@ class PaddleTextRecognizer(
 
             result.recycle()
             sharpened
-        } catch (e: Exception) {
-            Log.e(TAG, "خطأ في preprocessing", e)
+        } catch (_: Exception) {
             bitmap
         }
     }
@@ -413,10 +377,10 @@ class PaddleTextRecognizer(
                 val idx = y * w + x
 
                 val center = pixels[idx]
-                val top    = pixels[(y - 1) * w + x]
+                val top = pixels[(y - 1) * w + x]
                 val bottom = pixels[(y + 1) * w + x]
-                val left   = pixels[y * w + (x - 1)]
-                val right  = pixels[y * w + (x + 1)]
+                val left = pixels[y * w + (x - 1)]
+                val right = pixels[y * w + (x + 1)]
 
                 val rSharp = (5 * Color.red(center) - Color.red(top) - Color.red(bottom) - Color.red(left) - Color.red(right))
                 val gSharp = (5 * Color.green(center) - Color.green(top) - Color.green(bottom) - Color.green(left) - Color.green(right))
@@ -455,8 +419,7 @@ class PaddleTextRecognizer(
             val matrix = Matrix()
             matrix.postRotate(-angle, bitmap.width / 2f, bitmap.height / 2f)
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        } catch (e: Exception) {
-            Log.e(TAG, "خطأ في deskew", e)
+        } catch (_: Exception) {
             bitmap
         }
     }
@@ -542,7 +505,7 @@ class PaddleTextRecognizer(
 
             val outputValue = result?.get(0) ?: return Pair("", 0f)
             val outputTensor = outputValue as? OnnxTensor ?: return Pair("", 0f)
-            
+
             val shapeRec = outputTensor.info.shape
             if (shapeRec.size < 3) return Pair("", 0f)
 
@@ -556,9 +519,8 @@ class PaddleTextRecognizer(
             }
 
             decodeGreedy(sequence)
-
         } catch (e: Exception) {
-            Log.e(TAG, "خطأ أثناء فك التشفير (Recognition)", e)
+            logcat(LogPriority.ERROR) { "PaddleOCR recognition failed: ${e.message}" }
             Pair("", 0f)
         } finally {
             resizedBitmap?.recycle()
@@ -598,8 +560,6 @@ class PaddleTextRecognizer(
     private fun mergeBlocksIntelligently(blocks: List<PaddleTextBlock>): List<PaddleTextBlock> {
         if (blocks.isEmpty()) return emptyList()
 
-        // إذا كان forceHorizontal مفعل (عبر وضع Hybrid) أو كانت اللغة تستخدم مسافات، ندمج أفقياً
-        // وإلا فنحن نعتمد على لغة التطبيق الأصلية لتحديد الاتجاه (أفقي أو عمودي)
         return if (forceHorizontal || usesWordSpaces) {
             mergeHorizontalText(blocks)
         } else {
@@ -720,7 +680,9 @@ class PaddleTextRecognizer(
         val totalLen = a.text.length + b.text.length
         val avgConf = if (totalLen > 0) {
             (a.confidence * a.text.length + b.confidence * b.text.length) / totalLen
-        } else 1f
+        } else {
+            1f
+        }
 
         return PaddleTextBlock(combinedText, avgConf, newX, newY, newMaxX - newX, newMaxY - newY)
     }
@@ -759,7 +721,7 @@ class PaddleTextRecognizer(
             ortEnvironment?.close()
             dictionary.clear()
         } catch (e: Exception) {
-            Log.e(TAG, "خطأ أثناء تنظيف الذاكرة وإغلاق ONNX", e)
+            logcat(LogPriority.ERROR) { "PaddleOCR close failed: ${e.message}" }
         }
     }
 }
