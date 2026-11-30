@@ -197,7 +197,7 @@ class PageTextExtractor(
             (original.height.toFloat() / original.width.toFloat()) > LONG_IMAGE_ASPECT_RATIO
 
         if (!isLongImage) {
-            return runMlKitOnBitmap(original, offsetY = 0f)
+            return runMlKitOnBitmap(original, offsetY = 0f, isLongPage = false)
         }
 
         val ranges = buildVerticalTileRanges(original.height, TILE_HEIGHT, TILE_OVERLAP)
@@ -215,6 +215,7 @@ class PageTextExtractor(
                 val tileBoxes = runMlKitOnBitmap(
                     sourceBitmap = tileBitmap,
                     offsetY = top.toFloat(),
+                    isLongPage = true,
                 )
                 allBoxes.addAll(tileBoxes)
             } finally {
@@ -230,11 +231,12 @@ class PageTextExtractor(
     private suspend fun runMlKitOnBitmap(
         sourceBitmap: Bitmap,
         offsetY: Float,
+        isLongPage: Boolean = false,
     ): List<OcrBox> {
         val filteredBitmap = createOcrGrayscaleFilterBitmap(sourceBitmap)
         return try {
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
-            mlKitBoxes(filteredImage).map { box ->
+            mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
                 if (offsetY != 0f) box.copy(y = box.y + offsetY) else box
             }
         } finally {
@@ -392,18 +394,25 @@ class PageTextExtractor(
         }
     }
 
-    private suspend fun mlKitBoxes(image: InputImage): List<OcrBox> {
+    private suspend fun mlKitBoxes(image: InputImage, scaleForLongPage: Boolean = false): List<OcrBox> {
         val recognize = mlKit ?: return emptyList()
+        val scale = if (scaleForLongPage) LONG_BOX_SCALE else 1.0f
         return recognize(image).textBlocks.mapNotNull { block ->
             val bounds = block.boundingBox ?: return@mapNotNull null
             val line = block.lines.firstOrNull()
             val symbol = line?.elements?.firstOrNull()?.symbols?.firstOrNull()?.boundingBox
+            val width = bounds.width().toFloat()
+            val height = bounds.height().toFloat()
+            val newWidth = width * scale
+            val newHeight = height * scale
+            val newX = bounds.left.toFloat() - (newWidth - width) / 2f
+            val newY = bounds.top.toFloat() - (newHeight - height) / 2f
             OcrBox(
                 text = block.text,
-                x = bounds.left.toFloat(),
-                y = bounds.top.toFloat(),
-                width = bounds.width().toFloat(),
-                height = bounds.height().toFloat(),
+                x = newX,
+                y = newY,
+                width = newWidth,
+                height = newHeight,
                 symWidth = symbol?.width()?.toFloat() ?: DEFAULT_SYMBOL,
                 symHeight = symbol?.height()?.toFloat() ?: DEFAULT_SYMBOL,
                 angle = line?.angle ?: 0f,
@@ -451,6 +460,7 @@ class PageTextExtractor(
         const val DEFAULT_SYMBOL = 15f
         private const val MIN_BOX_PX = 6f
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
+        private const val LONG_BOX_SCALE = 1.15f
         private const val TILE_HEIGHT = 2800
         private const val TILE_OVERLAP = 320
 
