@@ -3,7 +3,6 @@ package eu.kanade.translation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import eu.kanade.translation.recognizer.HybridTextRecognizer
@@ -17,6 +16,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 
 class OcrSession(
     private val context: Context,
@@ -24,19 +25,9 @@ class OcrSession(
     mode: OcrMode,
 ) : Closeable {
 
-    init {
-        Log.e("OcrSession", ">>> CREATED mode=$mode language=$language <<<")
-    }
-
     private val mlKitEngine = lazy { MlKitTextRecognizer(language) }
-    private val paddleEngine = lazy {
-        Log.e("OcrSession", ">>> Paddle engine LAZY-INITIALIZED for $language <<<")
-        PaddleTextRecognizer(context, language)
-    }
-    private val hybridEngine = lazy {
-        Log.e("OcrSession", ">>> Hybrid engine LAZY-INITIALIZED for $language <<<")
-        HybridTextRecognizer(context, language)
-    }
+    private val paddleEngine = lazy { PaddleTextRecognizer(context, language) }
+    private val hybridEngine = lazy { HybridTextRecognizer(context, language) }
 
     private val effectiveMode = when {
         mode == OcrMode.MLKIT -> mode
@@ -55,12 +46,10 @@ class OcrSession(
     )
 
     private suspend fun runMlKit(image: InputImage): Text {
-        Log.e("OcrSession", ">>> runMlKit CALLED <<<")
         return withContext(Dispatchers.Default) { mlKitEngine.value.process(image) }
     }
 
     private suspend fun runPaddle(image: InputImage): List<OcrBox> {
-        Log.e("OcrSession", ">>> runPaddle CALLED, delegating to PaddleTextRecognizer <<<")
         return withContext(Dispatchers.Default) {
             paddleEngine.value.process(image).map {
                 OcrBox(text = it.text, x = it.x, y = it.y, width = it.width, height = it.height)
@@ -124,7 +113,7 @@ class OcrSession(
 
                 hybridEngine.value.recognizeDirect(rotated)
             } catch (e: Exception) {
-                Log.e("OcrSession", "Failed to recognize hybrid crop at ($x, $y)", e)
+                logcat(LogPriority.ERROR) { "Failed to recognize hybrid crop: ${e.message}" }
                 fallbackText
             } finally {
                 if (rotated != null && rotated !== cropped && !rotated.isRecycled) {
