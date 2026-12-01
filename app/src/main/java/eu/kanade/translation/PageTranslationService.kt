@@ -351,7 +351,7 @@ object PageTranslationService {
         if (current != null && key == ocrSessionKey) return current
         current?.close()
         ocrSession = null
-        return OcrSession(context, language, mode).also {
+        return OcrSession.acquire(context, language, mode).also {
             ocrSession = it
             ocrSessionKey = key
         }
