@@ -18,7 +18,20 @@ class HybridTextRecognizer(
     private val tag = "HybridTextRecognizer"
 
     private val appContext = context.applicationContext
-    private val paddleRecognizer = PaddleTextRecognizer(appContext, language, forceHorizontal = true)
+    @Volatile
+    private var paddleRecognizer: PaddleTextRecognizer? = null
+    private val paddleLock = Any()
+
+    private fun getOrCreatePaddle(): PaddleTextRecognizer {
+        paddleRecognizer?.let { return it }
+        return synchronized(paddleLock) {
+            paddleRecognizer ?: PaddleTextRecognizer(
+                appContext,
+                language,
+                forceHorizontal = true,
+            ).also { paddleRecognizer = it }
+        }
+    }
 
     data class HybridBox(
         val x: Int,
@@ -68,6 +81,7 @@ class HybridTextRecognizer(
      */
     fun recognizeBoxes(image: InputImage, boxes: List<HybridBox>): List<HybridResult> {
         val bitmap = image.bitmapInternal ?: return emptyList()
+        if (bitmap.isRecycled) return emptyList()
         val results = mutableListOf<HybridResult>()
 
         try {
@@ -106,6 +120,8 @@ class HybridTextRecognizer(
     )
 
     private fun cropAndRotateBox(bitmap: Bitmap, box: HybridBox): CropResult? {
+        if (bitmap.isRecycled) return null
+
         val startX = max(0, box.x)
         val startY = max(0, box.y)
         val endX = min(bitmap.width, box.x + box.width)
@@ -159,9 +175,10 @@ class HybridTextRecognizer(
     }
 
     private fun runPaddleOnCrop(bitmap: Bitmap): String {
+        if (bitmap.isRecycled) return ""
         return try {
             val input = InputImage.fromBitmap(bitmap, 0)
-            paddleRecognizer.recognize(input)
+            getOrCreatePaddle().recognize(input)
         } catch (e: Exception) {
             Log.e(tag, "خطأ في تشغيل Paddle", e)
             ""
@@ -169,10 +186,14 @@ class HybridTextRecognizer(
     }
 
     override fun close() {
-        try {
-            paddleRecognizer.close()
-        } catch (e: Exception) {
-            Log.e(tag, "خطأ أثناء إغلاق محرك Paddle في HybridTextRecognizer", e)
+        synchronized(paddleLock) {
+            val instance = paddleRecognizer ?: return
+            paddleRecognizer = null
+            try {
+                instance.close()
+            } catch (e: Exception) {
+                Log.e(tag, "خطأ أثناء إغلاق محرك Paddle في HybridTextRecognizer", e)
+            }
         }
     }
 }
