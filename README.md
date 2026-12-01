@@ -1,109 +1,98 @@
 # mihonACUT
-(mihon Auto colorizing + upscaling + translation)
+*(mihon Auto colorizing + upscaling + translation)*
 
-
-**mihonACUT** is an experimental fork of [Mihon](https://github.com/mihonapp/mihon), the free and open source manga reader for Android. It adds **on-device image processing** and **translation** to the reader: colorize black-and-white pages, clean and upscale them with Anime4K models, and read OCR-translated text drawn right into the page, either while you read or in advance on downloaded chapters.
-
-> **Status: experimental.** Built and tested on one phone only. Expect rough edges, and read the [limitations](#limitations) before you rely on it.
+> **Status: Experimental.** Built and tested in a limited setup. Expect rough edges, and read the [limitations](#limitations) before relying on it.
 >
-> This project is **not affiliated with** the Mihon team. It installs as a separate app and does not touch your Mihon data.
+> **mihonACUT** is an independent, experimental fork of [Mihon](https://github.com/mihonapp/mihon) and is **not affiliated with** the Mihon team. It installs as a separate app with its own data.
 
-## What it adds
+## What It Adds
 
-### While you read (real time)
+### While You Read (Real Time)
+- **Colorize:** Colorize grayscale pages using the *Manga Light V6* ONNX model on-device while leaving already-colored pages untouched, with options for intensity, optional SAM guidance, and saturation boost.
+- **Upscale & Clean:** Restore and upscale pages using **Anime4K** ONNX models (restoration step followed by x2 or GAN x2/x3/x4 upscaling) plus an optional ACNet pass, with pre-shrinking for large pages and output size caps to prevent reader crashes.
+- **Translate:** Detect and translate bubble text directly onto the page:
+  - **OCR:** **ML Kit**, **PaddleOCR (PP-OCRv6, multilingual)**, or both combined.
+  - **Translators:** ML Kit (on-device), Google Translate (unofficial web endpoint), **Gemini**, **OpenRouter**, **LibreTranslate**, and **LM Studio**, with request spacing, retries, and pause handling when rate-limited or refused.
+  - **Language & Filters:** Manual selection, title tags (such as `(Japanese)`), source language, or post-OCR ML Kit language detection; filter out bubbles matching chosen words, filter short Latin bubbles (with a keep-list), and skip pages already in the target language.
+  - **Appearance & Caching:** Custom fonts, bubble padding, ahead-of-time page preparation, and result caching.
 
-- **Colorize** grayscale pages with the *Manga Light V6* model (ONNX, runs on your phone). Pages that are already in color are left alone. Options: intensity, an optional SAM guide, and a saturation boost.
-- **Upscale and clean** with **Anime4K** models converted to ONNX: a *Restore* step first, then an *Upscale* step (x2 models and GAN x2/x3/x4), plus an optional final pass with the built-in ACNet model. Big pages can be shrunk first, and the size of the result is capped so the reader does not crash on huge images.
-- **Translate** the text of the page and draw it back inside the bubbles:
-  - OCR: **ML Kit**, **PaddleOCR (PP-OCRv6, multilingual)**, or both together.
-  - Translators: ML Kit (on device), Google Translate (unofficial web endpoint), **Gemini**, **OpenRouter**, **LibreTranslate**, **LM Studio**. Requests are spaced out, retried, and paused when a service refuses them.
-  - Page language: chosen by hand, or from the title tags like `(Japanese)`, or from the source language, or confirmed after OCR with ML Kit language identification.
-  - Filters: remove bubbles with chosen words, remove Latin bubbles with too few different letters (with a list of words to keep), skip pages already in the target language.
-  - Fonts and bubble padding.
-- Pages are prepared ahead of the one you are reading, and results are cached.
-
-### On downloaded chapters (batch processing)
-
-- Two buttons next to each downloaded chapter: **full processing** (colorize, clean, upscale, translate) and **translation only** (also the way to retry a translation that failed).
-- Optional **automatic processing after a download finishes**.
-- Images are processed first and the text is translated **in batches** while the next pages are processed, so a slow translator never holds the images back.
-- Options that do not conflict with each other: keep or replace the original pages, draw the translation into the images or keep it apart and draw it when reading, keep the translation in the app or as one `translations.json` file next to the chapter.
-- Processed pages and translations can be deleted per chapter, per manga, or all at once.
-- A shortcut in the manga screen opens the batch settings directly.
+### On Downloaded Chapters (Batch Processing)
+- **Quick Actions:** Per-chapter buttons for **full processing** (colorize, clean, upscale, translate) and **translation only** (also useful for retrying failed translations).
+- **Auto-Processing:** Optional automatic processing right after a download completes.
+- **Batch Pipeline:** Images are processed first while text is translated in batches so slower translation services do not block image preparation.
+- **Flexible Storage:** Keep or replace original pages, burn translations into images or keep them separate for on-the-fly rendering, and store translations in-app or as `translations.json` alongside the chapter.
+- **Cleanup & Shortcuts:** Delete processed pages and translations per chapter, per manga, or all at once, with a direct shortcut to batch settings from the manga screen.
 
 ### Settings
-
-- Separate tabs for **Colorize**, **Upscale**, **Translate**, **Performance** and **Batch**, in the reader and in the app settings.
-- **Separate settings for one manga**, without changing the general ones.
-- The batch processing has its **own settings**, apart from the real-time ones.
-- CPU threads, optional NNAPI acceleration, memory estimate, cache size, and a reset to safe defaults that works even if a setting is so high that the reader cannot open.
+- Dedicated tabs for **Colorize**, **Upscale**, **Translate**, **Performance**, and **Batch** in both the reader and app settings.
+- Per-manga overrides without altering global defaults, plus separate settings for batch processing vs. real-time reading.
+- Controls for CPU threads, optional NNAPI acceleration, memory estimates, cache size, and a safe-defaults reset that can recover if an extreme setting prevents the reader from opening.
 
 ## Install
 
-1. Download the APK from the [Releases](https://github.com/hcn365-boop/mihonACUT/releases) page.
-2. Install it. It sits next to Mihon; it is a different app with its own data.
-3. First start, in this order:
-   - **Settings → Data and storage → Storage location**: choose the downloads folder again (the permission belongs to the app).
-   - Restore a backup made in Mihon if you want your library (**Create backup** in Mihon, **Restore backup** here).
-   - **Settings → AI and translation**: download the models you want (see below) and switch the features on.
+1. Download the APK for your device architecture (such as `arm64-v8a` or `universal`) from the [Releases](https://github.com/hcn365-boop/mihonACUT/releases) page.
+2. Install the APK alongside Mihon.
+3. On first launch, follow this order:
+   - Go to **Settings → Data and storage → Storage location** and select your downloads folder (storage permissions are app-specific).
+   - Restore a Mihon backup if you want to bring over your library (**Create backup** in Mihon → **Restore backup** in mihonACUT).
+   - Go to **Settings → AI and translation** to download the models you need and enable features.
 
-Requires Android 8.0 or higher, like Mihon. A recent phone is strongly recommended: the models are heavy.
+Requires **Android 8.0 or higher**. A capable device with sufficient RAM and storage is strongly recommended due to heavy on-device models.
 
 ## Models
 
-The models are **not included** in the app; you download them from inside it (**Settings → AI and translation**), because of their size and licenses.
+Models are **not bundled** by default (except lightweight included components noted below) and can be downloaded from **Settings → AI and translation**:
 
-| Model | Used for | Size |
+| Model | Purpose | Approx. Size / Notes |
 |---|---|---|
-| [Manga Light V6](https://huggingface.co/sharky172/manga-light-colorizer) generator | Colorize | about 191 MB |
-| [Anime4K ONNX models](https://github.com/kato-megumi/anime4kOnnx) | Restore and upscale | small, downloaded one by one when chosen |
-| ACNet | Optional final pass | included with the app |
-| PP-OCRv6 small | OCR (included with the app) | about 21 MB |
+| [Manga Light V6](https://huggingface.co/sharky172/manga-light-colorizer) generator | Colorizing | ~191 MB |
+| [Anime4K ONNX models](https://github.com/kato-megumi/anime4kOnnx) | Restoration & upscaling | Small models; downloaded individually as selected |
+| ACNet | Optional final pass | Included with the app |
+| PP-OCRv6 small | OCR | Included with the app (~21 MB) |
 
-Some of the Hugging Face and GitHub links can change; every link is editable in the settings.
+Model URLs can change over time and are configurable in the settings.
 
 ## Limitations
 
-- **Experimental.** Not tested on many devices. The NNAPI acceleration and the speed of the heavier models have not been measured.
-- **Heavy**: colorizing and upscaling use a lot of CPU, memory, battery and storage. Large pages are skipped by the size limits.
-- Batch processing works on chapters **downloaded as folders**. CBZ files are not supported.
-- If you choose to **replace the original pages**, it cannot be undone.
-- OCR has no models for Arabic, Cyrillic, Thai or Devanagari. Korean needs an extra PaddleOCR model.
-- The **Google Translate** option uses an unofficial endpoint: it has no published limits and may block you. For heavy use prefer ML Kit, Gemini, or a server of your own.
-- Machine translation and OCR make mistakes, and the text drawn into a page will not be perfect.
-- Tracker login links (`mihon://…`) are the same as Mihon's. If both apps are installed, Android may ask which one to open.
+- **Experimental stability:** Testing has been limited; NNAPI acceleration and heavy model speeds vary across devices.
+- **High resource usage:** Colorizing, upscaling, and OCR consume significant CPU, RAM, battery, and storage; oversized pages may be skipped by safety limits to avoid out-of-memory crashes.
+- **Folder downloads only:** Batch processing supports chapters downloaded as folders, not `.cbz` archives.
+- **Destructive option:** Replacing original pages cannot be undone.
+- **OCR language coverage:** No built-in models for Arabic, Cyrillic, Thai, or Devanagari; Korean requires an additional PaddleOCR model.
+- **Unofficial Google Translate endpoint:** Has no published rate limits and may temporarily block requests; prefer ML Kit, Gemini, or a self-hosted endpoint for heavy usage.
+- **Accuracy:** OCR and machine translation are imperfect and may produce visual or text errors.
+- **Shared URI scheme & storage separation:** Tracker links (`mihon://…`) may prompt you to choose between Mihon and mihonACUT when both are installed. Keep separate storage/library paths if running multiple builds or forks to avoid conflicts.
 
 ## Privacy
 
-- Pages are processed **on your phone**. The only thing that leaves the phone is the **text** sent to the translation service you choose (not for ML Kit, which is on device).
-- API keys are kept in the app's own settings on the phone.
+- Page processing runs **on-device**. Only text sent to your chosen translation provider leaves the device (ML Kit runs locally).
+- API keys are stored locally in the app's settings on your device.
 
 ## Updates
 
-The app checks the Releases of this repository. Release tags are numbers like `v0.20.5`, and a release carries **one** APK.
+The app checks the [Releases](https://github.com/hcn365-boop/mihonACUT/releases) of this repository for new builds and tags.
 
 ## Build
 
-The project builds like Mihon (Gradle). Pushes are built with GitHub Actions. See the [Mihon contributing guide](https://github.com/mihonapp/mihon/blob/main/CONTRIBUTING.md) for the project layout.
+Built with Gradle like Mihon and automated via GitHub Actions. See the [Mihon contributing guide](https://github.com/mihonapp/mihon/blob/main/CONTRIBUTING.md) for general project structure.
 
 ## Issues
 
-Open an issue with your phone model, Android version, the app version (**More → About**), what you did, and, if the app crashed, the log (**Settings → Advanced → Dump crash logs**).
+When opening an issue, include your device model, Android version, app version (**More → About**), steps to reproduce, and crash logs (**Settings → Advanced → Dump crash logs**) if applicable.
 
-## Credits and licenses
+## Credits and Licenses
 
-mihonACUT is a derivative of Mihon, licensed under the **Apache License 2.0**, like Mihon (see [LICENSE](LICENSE)).
+`mihonACUT` is a derivative work based on [Mihon](https://github.com/mihonapp/mihon) and [Tachiyomi](https://github.com/tachiyomiorg/tachiyomi), licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)).
 
-- [Mihon](https://github.com/mihonapp/mihon) and [Tachiyomi](https://github.com/tachiyomiorg/tachiyomi): the reader this app is built on.
-- [TachiyomiAT](https://github.com/mcnrce/TachiyomiAT): the translation work this app started from (OCR, translators).
-- [Manova-translator](https://github.com/BROWSER40/Manova-translator)Some translation features like OCR Engines and Translation Engines
-- [Manga Light colorizer](https://huggingface.co/sharky172/manga-light-colorizer) by sharky172: the colorizing model. Its license is **CC BY-NC-SA 4.0: non-commercial use only**.
-- [CManga](https://github.com/cliecy/CManga) (GPL-3.0): studied to understand how the colorizer model is run. No code is copied.
-- [Anime4K](https://github.com/bloc97/Anime4K) by bloc97 and its ONNX versions by [kato-megumi](https://github.com/kato-megumi/anime4kOnnx).
+- [TachiyomiAT](https://github.com/mcnrce/TachiyomiAT): initial translation/OCR inspiration and features.
+- [Manova-translator](https://github.com/BROWSER40/Manova-translator): OCR and translation engine ideas/features.
+- [Manga Light colorizer](https://huggingface.co/sharky172/manga-light-colorizer) by sharky172: colorization model (licensed under **CC BY-NC-SA 4.0** — non-commercial use only).
+- [CManga](https://github.com/cliecy/CManga) (GPL-3.0): referenced for understanding colorizer execution flow (no code copied).
+- [Anime4K](https://github.com/bloc97/Anime4K) by bloc97 and ONNX conversions by [kato-megumi](https://github.com/kato-megumi/anime4kOnnx).
 - [PaddleOCR PP-OCRv6](https://huggingface.co/collections/PaddlePaddle/pp-ocrv6) (Apache-2.0).
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime), [OpenCV](https://opencv.org), [Google ML Kit](https://developers.google.com/ml-kit).
-- The comic fonts that ship with the app have their own licenses. Check them before you redistribute the app.
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime), [OpenCV](https://opencv.org), and [Google ML Kit](https://developers.google.com/ml-kit).
+- Bundled comic fonts carry their own respective licenses; verify them before redistributing.
 
 ## Disclaimer
-the project vibcoded with cloud ai(free)
-The owner of repository have no connection with any content provider, and the app hosts no content. Use translation services under their own terms.
+
+This project was built with free cloud AI assistance. The repository owner has no affiliation with any content provider, and the app does not host or distribute copyrighted content. Please use third-party translation services in compliance with their respective terms of service.
