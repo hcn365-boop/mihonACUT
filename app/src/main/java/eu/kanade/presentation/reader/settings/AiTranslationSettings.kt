@@ -54,6 +54,12 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
         pref = prefs.translationOcrMode,
         options = OcrMode.entries.map { it.name to readable(it.name) },
     )
+    if (ocrModeName.equals("HYBRID", ignoreCase = true)) {
+        CheckboxItem(
+            label = "Use Paddle for bubble size and position after ML Kit crop",
+            pref = prefs.translateHybridPaddleBox,
+        )
+    }
     LanguageChoiceRow("Language of the page", prefs.translateFrom, ocrModeName)
 
     CheckboxItem(label = "Choose the page language automatically for each manga", pref = prefs.translateAutoLanguage)
