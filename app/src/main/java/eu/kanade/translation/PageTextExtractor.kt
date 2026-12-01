@@ -53,6 +53,8 @@ class PageTextExtractor(
     private val session: OcrSession? = null,
 ) {
 
+    private val workerPermits: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
     private val grayscalePaint: Paint by lazy {
         val grayMatrix = ColorMatrix().apply {
             setSaturation(0f)
@@ -77,6 +79,8 @@ class PageTextExtractor(
     }
 
     suspend fun extract(bitmap: Bitmap): PageTranslation? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+
         val paddingFactor = AiConfig.translateCollisionPadding
         val page = PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
         val isHybridMode = (mode == OcrMode.HYBRID)
@@ -150,20 +154,18 @@ class PageTextExtractor(
                             activeSession.recognizeHybridCropDirect(cropBmp)
                         }
                         ctx != null -> {
-                            val fallbackRecognizer = ownedFallbackRecognizer ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
-                                ownedFallbackRecognizer = it
-                            }
-                            val recognizeWithFallback: suspend (Bitmap) -> String = { cropBmp ->
-                                fallbackRecognizer.recognizeDirect(cropBmp)
-                            }
-                            recognizeWithFallback
+                            val fallbackRecognizer = ownedFallbackRecognizer
+                                ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
+                                    ownedFallbackRecognizer = it
+                                }
+                            { cropBmp: Bitmap -> fallbackRecognizer.recognizeDirect(cropBmp) }
                         }
                         else -> { cropBmp: Bitmap ->
                             paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
                         }
                     }
 
-                    val semaphore = Semaphore(permits = 2)
+                    val semaphore = Semaphore(permits = workerPermits)
                     coroutineScope {
                         mergedMlBlocks.mapIndexed { idx, block ->
                             async(Dispatchers.Default) {
@@ -215,7 +217,7 @@ class PageTextExtractor(
         bitmap: Bitmap,
         mlBoxes: List<OcrBox>,
     ): List<OcrBox> {
-        val semaphore = Semaphore(permits = 2)
+        val semaphore = Semaphore(permits = workerPermits)
         return coroutineScope {
             mlBoxes.mapIndexed { idx, mlBox ->
                 async(Dispatchers.Default) {
@@ -372,7 +374,9 @@ class PageTextExtractor(
         recognizeCropBitmap: suspend (Bitmap) -> String,
     ): String {
         val primaryText = recognizeBlockCrop(bitmap, block, recognizeCropBitmap)
-        if (overlappingBlocks.isEmpty()) return primaryText
+        if (overlappingBlocks.isEmpty() || overlappingBlocks.size > MAX_OVERLAP_REOCR_BLOCKS) {
+            return primaryText
+        }
 
         val overlapParts = mutableListOf<String>()
         for (other in overlappingBlocks) {
@@ -382,7 +386,7 @@ class PageTextExtractor(
             val interBottom = min(block.y + block.height, other.y + other.height)
             val interW = interRight - interLeft
             val interH = interBottom - interTop
-            if (interW >= 4f && interH >= 4f) {
+            if (interW >= MIN_OVERLAP_REOCR_PX && interH >= MIN_OVERLAP_REOCR_PX) {
                 val overlapBlock = TranslationBlock(
                     text = block.text,
                     x = interLeft,
@@ -407,10 +411,6 @@ class PageTextExtractor(
         }
     }
 
-    /**
-     * فلتر رمادي معتدل التباين بدون تكبير لتحسين قراءة النصوص في ML Kit
-     * مع الحفاظ على حواف الحروف الدقيقة ومنع تكسرها أو تغيير الإحداثيات.
-     */
     private fun createOcrGrayscaleFilterBitmap(original: Bitmap): Bitmap {
         val config = original.config ?: Bitmap.Config.ARGB_8888
         val output = Bitmap.createBitmap(original.width, original.height, config)
@@ -524,6 +524,8 @@ class PageTextExtractor(
     companion object {
         const val DEFAULT_SYMBOL = 15f
         private const val MIN_BOX_PX = 6f
+        private const val MIN_OVERLAP_REOCR_PX = 12f
+        private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
         private const val LONG_BOX_SCALE = 1.15f
         private const val TILE_HEIGHT = 2800
