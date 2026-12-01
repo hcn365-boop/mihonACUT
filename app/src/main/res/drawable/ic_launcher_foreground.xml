@@ -3,8 +3,30 @@
     android:height="108dp"
     android:viewportWidth="432"
     android:viewportHeight="432">
-  <path
-      android:fillColor="#031019"
-      android:fillType="evenOdd"
-      android:pathData="M216,154 L168,272 L192,272 L202.5,245 L229.5,245 L240,272 L264,272 Z M216,192 L222.5,224 L209.5,224 Z" />
+
+    <!-- حرف M الأساسي ضمن المنطقة الآمنة لأيقونات أندرويد -->
+    <path
+        android:fillColor="#031019"
+        android:fillType="evenOdd"
+        android:pathData="M216,154 L168,272 L192,272 L202.5,245 L229.5,245 L240,272 L264,272 Z M216,192 L222.5,224 L209.5,224 Z" />
+
+    <!-- لمسة التحول اللوني على الجناح الأيمن -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M216,154 L264,272 L240,272 L229.5,245 L216,210 Z" />
+
+    <!-- موجة التحول / الوضوح -->
+    <path
+        android:fillAlpha="0.85"
+        android:fillColor="#A855F7"
+        android:pathData="M254,213 Q282,190 318,182 Q292,202 292,213 Q292,224 318,244 Q282,236 254,213 Z" />
+
+    <!-- شارة الترجمة في الأعلى -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M256,112 L308,112 Q316,112 316,120 L316,148 Q316,156 308,156 L276,156 L266,166 L266,156 L256,156 Q248,156 248,148 L248,120 Q248,112 256,112 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M268,124 L296,124 L296,129 L284.5,129 L284.5,135 L299,135 L299,140 L286.5,140 Q290,145 298,148.5 L294.5,153 Q287.5,149.5 283,143.5 Q278.5,149.5 270.5,153.2 L267,148.8 Q275,145 279,140 L267,140 L267,135 L279.5,135 L279.5,129 L268,129 Z" />
+
 </vector>
