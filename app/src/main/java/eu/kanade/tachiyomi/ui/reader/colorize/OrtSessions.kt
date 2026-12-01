@@ -13,16 +13,14 @@ import tachiyomi.core.common.util.system.logcat
  * - [NNAPI]: lets Android hand the work to the phone's GPU, NPU or DSP when the maker provided a driver for it;
  *   operations it cannot run still fall back to the CPU. NNAPI is deprecated since Android 15 and on many recent
  *   phones it is not faster than [CPU].
- * - [XNNPACK]: optimized ARM CPU kernels (Conv, ConvTranspose, pooling, bilinear Resize, Gemm, MatMul).
- *   Operations it does not support run on the default CPU kernels.
  */
 enum class Acceleration {
     CPU,
     NNAPI,
-    XNNPACK,
     ;
 
     companion object {
+        /** An unknown or removed name (for example an old saved "XNNPACK") becomes [CPU]. */
         fun fromName(name: String?): Acceleration =
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: CPU
     }
@@ -30,55 +28,31 @@ enum class Acceleration {
 
 internal object OrtSessions {
 
-    /** XNNPACK threads when the user left the thread setting at 0 (automatic). */
-    private const val DEFAULT_XNNPACK_THREADS = 4
-
     /**
-     * @param threads CPU threads; 0 lets ONNX Runtime decide (for [Acceleration.XNNPACK] it means
-     * [DEFAULT_XNNPACK_THREADS])
+     * @param threads CPU threads for the parts that run on the CPU; 0 lets ONNX Runtime decide
      * @return a session using [acceleration], or a plain CPU session if the accelerator is not available
      */
     fun create(env: OrtEnvironment, path: String, acceleration: Acceleration, threads: Int): OrtSession {
         val startMs = SystemClock.elapsedRealtime()
         val model = path.substringAfterLast('/')
 
-        when (acceleration) {
-            Acceleration.NNAPI -> {
-                try {
-                    val session = env.createSession(path, cpuOptions(threads).apply { addNnapi() })
-                    logCreated("NNAPI", model, threads, startMs)
-                    return session
-                } catch (e: Throwable) {
-                    logcat(LogPriority.WARN, e)
-                }
+        if (acceleration == Acceleration.NNAPI) {
+            try {
+                val session = env.createSession(path, options(threads).apply { addNnapi() })
+                logCreated("NNAPI", model, threads, startMs)
+                return session
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e)
             }
-            Acceleration.XNNPACK -> {
-                try {
-                    val xnnpackThreads = if (threads > 0) threads else DEFAULT_XNNPACK_THREADS
-                    val options = OrtSession.SessionOptions().apply {
-                        // Setup recommended by the ONNX Runtime docs for XNNPACK: it has its own thread pool, so
-                        // the session pool is kept at one thread without spinning to avoid the two fighting.
-                        setIntraOpNumThreads(1)
-                        addConfigEntry("session.intra_op.allow_spinning", "0")
-                        addXnnpack(mapOf("intra_op_num_threads" to xnnpackThreads.toString()))
-                    }
-                    val session = env.createSession(path, options)
-                    logCreated("XNNPACK", model, xnnpackThreads, startMs)
-                    return session
-                } catch (e: Throwable) {
-                    logcat(LogPriority.WARN, e)
-                }
-            }
-            Acceleration.CPU -> Unit
         }
 
-        val session = env.createSession(path, cpuOptions(threads))
+        val session = env.createSession(path, options(threads))
         val label = if (acceleration == Acceleration.CPU) "CPU" else "CPU (fallback from $acceleration)"
         logCreated(label, model, threads, startMs)
         return session
     }
 
-    private fun cpuOptions(threads: Int) = OrtSession.SessionOptions().apply {
+    private fun options(threads: Int) = OrtSession.SessionOptions().apply {
         if (threads > 0) setIntraOpNumThreads(threads)
     }
 
