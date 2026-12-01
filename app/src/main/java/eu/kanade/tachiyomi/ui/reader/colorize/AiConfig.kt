@@ -35,6 +35,7 @@ class TranslationConfig(
     val preload: Int,
     val auto: AutoLanguageOptions,
     val filter: PageFilterOptions,
+    val hybridPaddleBox: Boolean = false,
 ) {
     /** The settings with the page language chosen for the manga being processed (when auto language is on). */
     fun effectiveSettings(): TranslatorSettings {
@@ -352,6 +353,7 @@ object AiConfig {
                 keepCommon = p.translateLatinKeepCommon.get(),
                 skipSameLanguage = p.translateSkipSameLanguage.get(),
             ),
+            hybridPaddleBox = p.translateHybridPaddleBox.get(),
         )
     }
 }
