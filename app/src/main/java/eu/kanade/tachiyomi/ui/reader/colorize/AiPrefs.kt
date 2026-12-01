@@ -50,6 +50,7 @@ class AiPrefs(
     val translateTo: Preference<String> = own(base.translateTo)
     val translationEngine: Preference<String> = own(base.translationEngine)
     val translationOcrMode: Preference<String> = own(base.translationOcrMode)
+    val translateHybridPaddleBox: Preference<Boolean> = own(base.translateHybridPaddleBox)
     val translationFont: Preference<String> = own(base.translationFont)
     val translatePreloadCount: Preference<Int> = own(base.translatePreloadCount)
     val translateAutoLanguage: Preference<Boolean> = own(base.translateAutoLanguage)
@@ -92,13 +93,13 @@ class AiPrefs(
 
     /** The translation settings; any change to one of them rebuilds the translation snapshot. */
     val translationPrefs: List<Preference<*>> = listOf(
-        translateEnabled, translateFrom, translateTo, translationEngine, translationOcrMode, translationFont,
-        translatePreloadCount, translateAutoLanguage, translateAutoFromTitle, translateAutoFromSource,
-        translateConfirmLanguage, translationModel, translationApiKey, translationTemperature,
-        translationMaxTokens, translationServerUrl, translatePagesPerRequest, translateMaxChars,
-        translateMaxWaitSeconds, translateCollisionPadding, translateFilterWordsEnabled,
-        translateFilterWords, translateLatinFilterEnabled, translateLatinMinLetters,
-        translateSkipSameLanguage, translateLatinKeepWords, translateLatinKeepCommon,
+        translateEnabled, translateFrom, translateTo, translationEngine, translationOcrMode,
+        translateHybridPaddleBox, translationFont, translatePreloadCount, translateAutoLanguage,
+        translateAutoFromTitle, translateAutoFromSource, translateConfirmLanguage, translationModel,
+        translationApiKey, translationTemperature, translationMaxTokens, translationServerUrl,
+        translatePagesPerRequest, translateMaxChars, translateMaxWaitSeconds, translateCollisionPadding,
+        translateFilterWordsEnabled, translateFilterWords, translateLatinFilterEnabled,
+        translateLatinMinLetters, translateSkipSameLanguage, translateLatinKeepWords, translateLatinKeepCommon,
     )
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
@@ -142,6 +143,7 @@ class AiPrefs(
         reset(translateTo)
         reset(translationEngine)
         reset(translationOcrMode)
+        reset(translateHybridPaddleBox)
         reset(translationFont)
         reset(translatePreloadCount)
         reset(translateAutoLanguage)
@@ -168,7 +170,7 @@ class AiPrefs(
         reset(translateLatinKeepWords)
         reset(translateLatinKeepCommon)
     }
-    
+
     /**
      * Values for batch processing: nothing waits for the reader there, so the page limits can be wider
      * and the translation requests bigger. The limit on the size of the result stays, because the reader
@@ -213,6 +215,7 @@ class AiPrefs(
         copy(base.translateTo)
         copy(base.translationEngine)
         copy(base.translationOcrMode)
+        copy(base.translateHybridPaddleBox)
         copy(base.translationFont)
         copy(base.translatePreloadCount)
         copy(base.translateAutoLanguage)
