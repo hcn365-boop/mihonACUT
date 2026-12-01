@@ -1,7 +1,6 @@
 # mihonACUT
 (mihon Auto colorizing + upscaling + translation)
 
-(README.ar.md)
 
 **mihonACUT** is an experimental fork of [Mihon](https://github.com/mihonapp/mihon), the free and open source manga reader for Android. It adds **on-device image processing** and **translation** to the reader: colorize black-and-white pages, clean and upscale them with Anime4K models, and read OCR-translated text drawn right into the page, either while you read or in advance on downloaded chapters.
 
