@@ -14,6 +14,7 @@ import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
+import java.io.Closeable
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -146,21 +147,18 @@ class PageTextExtractor(
 
                 val activeSession = session
                 val ctx = context
-                var ownedFallbackRecognizer: HybridTextRecognizer? = null
+                var ownedCloseable: Closeable? = null
 
                 val recognizedBlocks = try {
-                    val directRecognize: suspend (Bitmap) -> String = when {
-                        activeSession != null -> { cropBmp: Bitmap ->
-                            activeSession.recognizeHybridCropDirect(cropBmp)
+                    val directRecognize: suspend (Bitmap) -> String = if (activeSession != null) {
+                        { cropBmp: Bitmap -> activeSession.recognizeHybridCropDirect(cropBmp) }
+                    } else if (ctx != null) {
+                        val fallbackRecognizer = HybridTextRecognizer(ctx, recognizerLanguage).also {
+                            ownedCloseable = it
                         }
-                        ctx != null -> {
-                            val fallbackRecognizer = ownedFallbackRecognizer
-                                ?: HybridTextRecognizer(ctx, recognizerLanguage).also {
-                                    ownedFallbackRecognizer = it
-                                }
-                            { cropBmp: Bitmap -> fallbackRecognizer.recognizeDirect(cropBmp) }
-                        }
-                        else -> { cropBmp: Bitmap ->
+                        { cropBmp: Bitmap -> fallbackRecognizer.recognizeDirect(cropBmp) }
+                    } else {
+                        { cropBmp: Bitmap ->
                             paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
                         }
                     }
@@ -196,7 +194,7 @@ class PageTextExtractor(
                     logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
                     mergedMlBlocks
                 } finally {
-                    ownedFallbackRecognizer?.close()
+                    ownedCloseable?.close()
                 }
 
                 if (recognizedBlocks.isNotEmpty()) {
