@@ -148,17 +148,20 @@ class PageTextExtractor(
                 val activeSession = session
                 val ctx = context
                 var ownedCloseable: Closeable? = null
+                var fallbackRecognizer: HybridTextRecognizer? = null
 
                 val recognizedBlocks = try {
-                    val directRecognize: suspend (Bitmap) -> String = if (activeSession != null) {
-                        { cropBmp: Bitmap -> activeSession.recognizeHybridCropDirect(cropBmp) }
-                    } else if (ctx != null) {
-                        val fallbackRecognizer = HybridTextRecognizer(ctx, recognizerLanguage).also {
-                            ownedCloseable = it
+                    val directRecognize: suspend (Bitmap) -> String = when {
+                        activeSession != null -> { cropBmp: Bitmap ->
+                            activeSession.recognizeHybridCropDirect(cropBmp)
                         }
-                        { cropBmp: Bitmap -> fallbackRecognizer.recognizeDirect(cropBmp) }
-                    } else {
-                        { cropBmp: Bitmap ->
+                        ctx != null -> {
+                            val recognizer = HybridTextRecognizer(ctx, recognizerLanguage)
+                            fallbackRecognizer = recognizer
+                            ownedCloseable = recognizer
+                            { cropBmp: Bitmap -> recognizer.recognizeDirect(cropBmp) }
+                        }
+                        else -> { cropBmp: Bitmap ->
                             paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
                         }
                     }
@@ -194,7 +197,10 @@ class PageTextExtractor(
                     logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
                     mergedMlBlocks
                 } finally {
-                    ownedCloseable?.close()
+                    fallbackRecognizer?.close()
+                    if (fallbackRecognizer == null) {
+                        ownedCloseable?.close()
+                    }
                 }
 
                 if (recognizedBlocks.isNotEmpty()) {
