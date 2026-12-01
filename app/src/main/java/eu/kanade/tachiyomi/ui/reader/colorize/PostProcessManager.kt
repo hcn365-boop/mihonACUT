@@ -169,8 +169,15 @@ object PostProcessManager {
 
     /** Deletes the processed pages and the translation files of a chapter. The original pages stay. */
     fun delete(context: Context, chapterId: Long) {
-        // When the originals were replaced there is nothing separate to delete, and nothing can be undone.
-        if (_states.value[chapterId] == ChapterProcessState.ProcessedFinal) return
+        // When the originals were replaced there are no separate pages to delete, and nothing can be undone.
+        // Only the mark is removed, so the button works again. The pages stay as they are.
+        if (_states.value[chapterId] == ChapterProcessState.ProcessedFinal) {
+            scope.launch {
+                PostProcessStore.setChapter(context.applicationContext, chapterId, PostProcessStore.STATE_RUNNING)
+                setState(chapterId, ChapterProcessState.NotProcessed)
+            }
+            return
+        }
         scope.launch {
             clearResults(context.applicationContext, chapterId)
             PostProcessStore.setTranslationState(context.applicationContext, chapterId, 0)
