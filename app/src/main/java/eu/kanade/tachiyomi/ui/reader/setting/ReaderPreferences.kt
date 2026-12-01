@@ -284,6 +284,9 @@ class ReaderPreferences(
 
     val translationOcrMode: Preference<String> = preferenceStore.getString("pref_translate_ocr_mode", "MLKIT")
 
+    val translateHybridPaddleBox: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_hybrid_paddle_box", false)
+
     val translationFont: Preference<String> = preferenceStore.getString("pref_translate_font", "SYSTEM")
 
     val translatePagesPerRequest: Preference<Int> = preferenceStore.getInt("pref_translate_pages_per_request", 4)
