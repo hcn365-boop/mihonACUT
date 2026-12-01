@@ -3,8 +3,30 @@
     android:height="243.89189dp"
     android:viewportWidth="148"
     android:viewportHeight="141">
-  <path
-      android:fillColor="#FFFFFFFF"
-      android:fillType="evenOdd"
-      android:pathData="M74,24 L36,116 L55,116 L63.2,95 L84.8,95 L93,116 L112,116 Z M74,53.5 L79.2,78.5 L68.8,78.5 Z" />
+
+    <!-- حرف M الأساسي (يحافظ على الشكل الأصلي والفتحة الداخلية) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M74,24 L36,116 L55,116 L63.2,95 L84.8,95 L93,116 L112,116 Z M74,53.5 L79.2,78.5 L68.8,78.5 Z" />
+
+    <!-- لمسة التحول اللوني على الجانب الأيمن لحرف M -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M74,24 L112,116 L93,116 L84.8,95 L74,68 Z" />
+
+    <!-- موجة المعالجة / التسريع -->
+    <path
+        android:fillAlpha="0.85"
+        android:fillColor="#A855F7"
+        android:pathData="M104,70 Q118,56 136,52 Q122,64 122,70 Q122,76 136,88 Q118,84 104,70 Z" />
+
+    <!-- شارة الترجمة في الزاوية العلوية اليمنى -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M104,12 L134,12 Q139,12 139,17 L139,34 Q139,39 134,39 L115,39 L109,45 L109,39 L104,39 Q99,39 99,34 L99,17 Q99,12 104,12 Z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M111,20 L127,20 L127,23 L120.5,23 L120.5,26.5 L128.5,26.5 L128.5,29.5 L121.5,29.5 Q123.5,32.5 128,34.5 L126,37 Q122,35 119.5,31.5 Q117,35 112.5,37.2 L110.5,34.6 Q115,32.5 117.2,29.5 L110.5,29.5 L110.5,26.5 L117.5,26.5 L117.5,23 L111,23 Z" />
+
 </vector>
