@@ -91,7 +91,10 @@ class PaddleTextRecognizer(
     }
 
     fun process(image: InputImage): List<PaddleTextBlock> {
+        if (detSession == null || recSession == null || dictionary.isEmpty()) return emptyList()
         val bitmap = image.bitmapInternal ?: return emptyList()
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
+
         val boxes = detectTextBoxes(bitmap)
         if (boxes.isEmpty()) return emptyList()
 
@@ -114,6 +117,7 @@ class PaddleTextRecognizer(
 
                 val newCropW = endX - startX
                 val newCropH = endY - startY
+                if (newCropW < 4 || newCropH < 4) continue
 
                 crop = Bitmap.createBitmap(bitmap, startX, startY, newCropW, newCropH)
 
@@ -122,8 +126,10 @@ class PaddleTextRecognizer(
 
                 val (text, confidence) = recognizeCrop(preprocessedCrop)
 
-                if (deskewedCrop != crop) deskewedCrop.recycle()
-                if (preprocessedCrop != deskewedCrop) preprocessedCrop.recycle()
+                if (deskewedCrop !== crop && !deskewedCrop.isRecycled) deskewedCrop.recycle()
+                if (preprocessedCrop !== deskewedCrop && preprocessedCrop !== crop && !preprocessedCrop.isRecycled) {
+                    preprocessedCrop.recycle()
+                }
 
                 if (isValidText(text, confidence)) {
                     resultBlocks.add(
@@ -140,7 +146,9 @@ class PaddleTextRecognizer(
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR) { "PaddleOCR crop recognition failed: ${e.message}" }
             } finally {
-                crop?.recycle()
+                if (crop != null && !crop.isRecycled) {
+                    crop.recycle()
+                }
             }
         }
 
@@ -164,14 +172,14 @@ class PaddleTextRecognizer(
             var targetW = (bitmap.width * scale).toInt()
             var targetH = (bitmap.height * scale).toInt()
 
-            targetW = (targetW + 31) / 32 * 32
-            targetH = (targetH + 31) / 32 * 32
+            targetW = max(32, (targetW + 31) / 32 * 32)
+            targetH = max(32, (targetH + 31) / 32 * 32)
 
             resized = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
             val buffer = bitmapToFloatBuffer(resized)
 
             tensor = OnnxTensor.createTensor(ortEnvironment, buffer, longArrayOf(1, 3, targetH.toLong(), targetW.toLong()))
-            val inputName = detSession?.inputNames?.first() ?: "x"
+            val inputName = detSession?.inputNames?.firstOrNull() ?: "x"
             result = detSession?.run(mapOf(inputName to tensor))
 
             val outputValue = result?.get(0) ?: return emptyList()
@@ -182,6 +190,8 @@ class PaddleTextRecognizer(
 
             val mapH = shape[2].toInt()
             val mapW = shape[3].toInt()
+            if (mapW <= 0 || mapH <= 0) return emptyList()
+
             val values = FloatArray(mapH * mapW)
             outputTensor.floatBuffer.get(values)
 
@@ -193,7 +203,7 @@ class PaddleTextRecognizer(
             logcat(LogPriority.ERROR) { "PaddleOCR detection failed: ${e.message}" }
             emptyList()
         } finally {
-            resized?.recycle()
+            if (resized != null && !resized.isRecycled) resized.recycle()
             tensor?.close()
             result?.close()
         }
@@ -238,17 +248,9 @@ class PaddleTextRecognizer(
                     if (cy < minY) minY = cy
                     if (cy > maxY) maxY = cy
 
-                    val neighbors = arrayOf(
-                        Pair(cx - 1, cy),
-                        Pair(cx + 1, cy),
-                        Pair(cx, cy - 1),
-                        Pair(cx, cy + 1),
-                        Pair(cx - 1, cy - 1),
-                        Pair(cx + 1, cy - 1),
-                        Pair(cx - 1, cy + 1),
-                        Pair(cx + 1, cy + 1),
-                    )
-                    for ((nx, ny) in neighbors) {
+                    for (i in NEIGHBOR_DX.indices) {
+                        val nx = cx + NEIGHBOR_DX[i]
+                        val ny = cy + NEIGHBOR_DY[i]
                         if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue
                         val nIdx = ny * w + nx
                         if (!visited[nIdx] && map[nIdx] >= threshold) {
@@ -334,7 +336,7 @@ class PaddleTextRecognizer(
     }
 
     private fun preprocessForRecognition(bitmap: Bitmap): Bitmap {
-        if (bitmap.width < 10 || bitmap.height < 10) return bitmap
+        if (bitmap.isRecycled || bitmap.width < 10 || bitmap.height < 10) return bitmap
 
         return try {
             val result = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
@@ -356,7 +358,7 @@ class PaddleTextRecognizer(
 
             val sharpened = applySharpen(result, strength = 0.25f)
 
-            result.recycle()
+            if (!result.isRecycled) result.recycle()
             sharpened
         } catch (_: Exception) {
             bitmap
@@ -409,6 +411,7 @@ class PaddleTextRecognizer(
     }
 
     private fun applyBasicDeskewIfNecessary(bitmap: Bitmap): Bitmap {
+        if (bitmap.isRecycled) return bitmap
         if (bitmap.height > bitmap.width * 1.5) return bitmap
         if (bitmap.width < 30 || bitmap.height < 10) return bitmap
 
@@ -428,13 +431,13 @@ class PaddleTextRecognizer(
         val w = bitmap.width
         val h = bitmap.height
         val scale = if (w > 300) 300f / w else 1f
-        val sw = (w * scale).toInt()
-        val sh = (h * scale).toInt()
+        val sw = max(1, (w * scale).toInt())
+        val sh = max(1, (h * scale).toInt())
 
         val small = Bitmap.createScaledBitmap(bitmap, sw, sh, false)
         val gray = IntArray(sw * sh)
         small.getPixels(gray, 0, sw, 0, 0, sw, sh)
-        small.recycle()
+        if (!small.isRecycled) small.recycle()
 
         val grayF = FloatArray(sw * sh) { i ->
             val c = gray[i]
@@ -486,6 +489,8 @@ class PaddleTextRecognizer(
     }
 
     private fun recognizeCrop(processedBitmap: Bitmap): Pair<String, Float> {
+        if (processedBitmap.isRecycled || dictionary.isEmpty()) return Pair("", 0f)
+
         val targetHeight = 48
         val aspectRatio = processedBitmap.width.toFloat() / processedBitmap.height.toFloat()
         val targetWidth = min(320, max(48, (targetHeight * aspectRatio).toInt()))
@@ -500,7 +505,7 @@ class PaddleTextRecognizer(
             val shape = longArrayOf(1, 3, targetHeight.toLong(), targetWidth.toLong())
 
             inputTensor = OnnxTensor.createTensor(ortEnvironment, floatBuffer, shape)
-            val inputName = recSession?.inputNames?.first() ?: "x"
+            val inputName = recSession?.inputNames?.firstOrNull() ?: "x"
             result = recSession?.run(mapOf(inputName to inputTensor))
 
             val outputValue = result?.get(0) ?: return Pair("", 0f)
@@ -511,6 +516,8 @@ class PaddleTextRecognizer(
 
             val timeSteps = shapeRec[1].toInt()
             val classes = shapeRec[2].toInt()
+            if (timeSteps <= 0 || classes <= 0) return Pair("", 0f)
+
             val values = FloatArray(timeSteps * classes)
             outputTensor.floatBuffer.get(values)
 
@@ -523,7 +530,7 @@ class PaddleTextRecognizer(
             logcat(LogPriority.ERROR) { "PaddleOCR recognition failed: ${e.message}" }
             Pair("", 0f)
         } finally {
-            resizedBitmap?.recycle()
+            if (resizedBitmap != null && !resizedBitmap.isRecycled) resizedBitmap.recycle()
             inputTensor?.close()
             result?.close()
         }
@@ -719,9 +726,18 @@ class PaddleTextRecognizer(
             detSession?.close()
             recSession?.close()
             ortEnvironment?.close()
-            dictionary.clear()
         } catch (e: Exception) {
             logcat(LogPriority.ERROR) { "PaddleOCR close failed: ${e.message}" }
+        } finally {
+            detSession = null
+            recSession = null
+            ortEnvironment = null
+            dictionary.clear()
         }
+    }
+
+    companion object {
+        private val NEIGHBOR_DX = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
+        private val NEIGHBOR_DY = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
     }
 }
