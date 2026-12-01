@@ -19,28 +19,24 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
-class OcrSession(
-    private val context: Context,
+class OcrSession private constructor(
+    private val appContext: Context,
     private val language: TextRecognizerLanguage,
     mode: OcrMode,
 ) : Closeable {
 
     private val mlKitEngine = lazy { MlKitTextRecognizer(language) }
-    private val paddleEngine = lazy { PaddleTextRecognizer(context, language) }
-    private val hybridEngine = lazy { HybridTextRecognizer(context, language) }
+    private val paddleEngine = lazy { PaddleTextRecognizer(appContext, language) }
+    private val hybridEngine = lazy { HybridTextRecognizer(appContext, language) }
 
-    private val effectiveMode = when {
-        mode == OcrMode.MLKIT -> mode
-        PaddleSupport.supports(context, language) -> mode
-        else -> OcrMode.MLKIT
-    }
+    private val effectiveMode = resolveEffectiveMode(appContext, language, mode)
 
     val extractor = PageTextExtractor(
         mode = effectiveMode,
         isRtl = language == TextRecognizerLanguage.JAPANESE || language == TextRecognizerLanguage.KOREAN,
         mlKit = if (effectiveMode == OcrMode.PADDLE) null else this::runMlKit,
         paddle = if (effectiveMode == OcrMode.MLKIT) null else this::runPaddle,
-        context = context,
+        context = appContext,
         recognizerLanguage = language,
         session = this,
     )
@@ -67,6 +63,7 @@ class OcrSession(
     }
 
     suspend fun recognizeHybridCropDirect(cropBitmap: Bitmap): String {
+        if (cropBitmap.isRecycled) return ""
         return withContext(Dispatchers.Default) {
             hybridEngine.value.recognizeDirect(cropBitmap)
         }
@@ -88,6 +85,7 @@ class OcrSession(
         angle: Float,
         fallbackText: String,
     ): String {
+        if (bitmap.isRecycled) return fallbackText
         return withContext(Dispatchers.Default) {
             val startX = max(0, x.roundToInt())
             val startY = max(0, y.roundToInt())
@@ -126,9 +124,63 @@ class OcrSession(
         }
     }
 
+    private fun closeInternal() {
+        runCatching { if (mlKitEngine.isInitialized()) mlKitEngine.value.close() }
+        runCatching { if (paddleEngine.isInitialized()) paddleEngine.value.close() }
+        runCatching { if (hybridEngine.isInitialized()) hybridEngine.value.close() }
+    }
+
+    /**
+     * لا يُغلق الجلسة المشتركة عند إنهاء فصل طالما لم تتغير الإعدادات،
+     * لتبقى المحركات المهيّأة جاهزة للفصول والمانجا التالية حتى الخروج أو التحرير الصريح.
+     */
     override fun close() {
-        if (mlKitEngine.isInitialized()) mlKitEngine.value.close()
-        if (paddleEngine.isInitialized()) paddleEngine.value.close()
-        if (hybridEngine.isInitialized()) hybridEngine.value.close()
+        synchronized(OcrSession::class.java) {
+            if (sharedSession === this) return
+        }
+        closeInternal()
+    }
+
+    companion object {
+        @Volatile
+        private var sharedKey: String? = null
+
+        @Volatile
+        private var sharedSession: OcrSession? = null
+
+        fun acquire(context: Context, language: TextRecognizerLanguage, mode: OcrMode): OcrSession {
+            val app = context.applicationContext
+            val resolvedMode = resolveEffectiveMode(app, language, mode)
+            val key = "${language.name}_${resolvedMode.name}"
+            synchronized(this) {
+                val existing = sharedSession
+                if (existing != null && sharedKey == key) {
+                    return existing
+                }
+                existing?.closeInternal()
+                val created = OcrSession(app, language, mode)
+                sharedKey = key
+                sharedSession = created
+                return created
+            }
+        }
+
+        fun releaseShared() {
+            synchronized(this) {
+                sharedSession?.closeInternal()
+                sharedSession = null
+                sharedKey = null
+            }
+        }
+
+        private fun resolveEffectiveMode(
+            context: Context,
+            language: TextRecognizerLanguage,
+            mode: OcrMode,
+        ): OcrMode = when {
+            mode == OcrMode.MLKIT -> mode
+            PaddleSupport.supports(context, language) -> mode
+            else -> OcrMode.MLKIT
+        }
     }
 }
