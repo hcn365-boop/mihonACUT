@@ -111,6 +111,25 @@ class PageTextExtractor(
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
                 if (mlBoxes.isEmpty()) return null
 
+                val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
+                if (usePaddleBox) {
+                    val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
+                        bitmap = bitmap,
+                        mlBoxes = mlBoxes,
+                    )
+                    if (paddleRefinedBoxes.isEmpty()) return null
+
+                    page.blocks = TextBlockMerger.merge(
+                        blocks = paddleRefinedBoxes.map { it.toBlock() },
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                        isHybrid = true,
+                        resolveCollisionsEnabled = true,
+                    )
+                    return page.takeIf { it.blocks.isNotEmpty() }
+                }
+
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -190,6 +209,52 @@ class PageTextExtractor(
         }
 
         return page.takeIf { it.blocks.isNotEmpty() }
+    }
+
+    private suspend fun extractPaddleBoxesFromMlKitCrops(
+        bitmap: Bitmap,
+        mlBoxes: List<OcrBox>,
+    ): List<OcrBox> {
+        val semaphore = Semaphore(permits = 2)
+        return coroutineScope {
+            mlBoxes.mapIndexed { idx, mlBox ->
+                async(Dispatchers.Default) {
+                    semaphore.withPermit {
+                        val startX = max(0, mlBox.x.roundToInt())
+                        val startY = max(0, mlBox.y.roundToInt())
+                        val endX = min(bitmap.width, (mlBox.x + mlBox.width).roundToInt())
+                        val endY = min(bitmap.height, (mlBox.y + mlBox.height).roundToInt())
+
+                        val cropW = endX - startX
+                        val cropH = endY - startY
+                        if (cropW < 4 || cropH < 4) return@withPermit null
+
+                        var cropped: Bitmap? = null
+                        try {
+                            cropped = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
+                            val localBoxes = paddleBoxes(InputImage.fromBitmap(cropped, 0))
+                            idx to localBoxes.map { box ->
+                                box.copy(
+                                    x = startX + box.x,
+                                    y = startY + box.y,
+                                    angle = mlBox.angle,
+                                )
+                            }
+                        } catch (e: Exception) {
+                            logcat(LogPriority.ERROR, e) { "Hybrid Paddle box refinement failed" }
+                            null
+                        } finally {
+                            if (cropped != null && cropped !== bitmap && !cropped.isRecycled) {
+                                cropped.recycle()
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+                .filterNotNull()
+                .sortedBy { it.first }
+                .flatMap { it.second }
+        }
     }
 
     private suspend fun extractMlKitBoxesWithFilter(original: Bitmap): List<OcrBox> {
