@@ -58,7 +58,7 @@ Model URLs can change over time and are configurable in the settings.
 - **High resource usage:** Colorizing, upscaling, and OCR consume significant CPU, RAM, battery, and storage; oversized pages may be skipped by safety limits to avoid out-of-memory crashes.
 - **Folder downloads only:** Batch processing supports chapters downloaded as folders, not `.cbz` archives.
 - **Destructive option:** Replacing original pages cannot be undone.
-- **OCR language coverage:** No built-in models for Arabic, Cyrillic, Thai, or Devanagari; Korean requires an additional PaddleOCR model.
+- **OCR language coverage:** No built-in models for Arabic, Cyrillic, Thai, or Devanagari;no PaddleOCR for Korean it will back to mlkit ocr if you choose paddle.
 - **Unofficial Google Translate endpoint:** Has no published rate limits and may temporarily block requests; prefer ML Kit, Gemini, or a self-hosted endpoint for heavy usage.
 - **Accuracy:** OCR and machine translation are imperfect and may produce visual or text errors.
 - **Shared URI scheme & storage separation:** Tracker links (`mihon://…`) may prompt you to choose between Mihon and mihonACUT when both are installed. Keep separate storage/library paths if running multiple builds or forks to avoid conflicts.
