@@ -138,7 +138,7 @@ object PageColorizer {
 
     fun isModelInstalled(context: Context): Boolean = modelFile(context).length() > 0
 
-    private fun acnetReady(context: Context): Boolean = true
+    private fun acnetReady(context: Context): Boolean = upscalerModelFile(context).length() > 0L
 
     fun releaseEngines() {
         logcat(LogPriority.DEBUG) { "[Perf] Releasing AI engines" }
@@ -350,7 +350,7 @@ object PageColorizer {
             try {
                 // Helper to obtain a Bitmap for OCR/Colorization without re-decoding when upscaledBitmap is already in memory.
                 fun ensureWorkingBitmap(stepName: String): Bitmap? {
-                    if (currentBitmap != null) return currentBitmap
+                    if (currentBitmap != null && !currentBitmap!!.isRecycled) return currentBitmap
                     val decoded = logStep(stepName) { decode(bytes) }
                     if (decoded != null) {
                         currentBitmap = decoded
@@ -394,7 +394,9 @@ object PageColorizer {
                                 logcat(LogPriority.ERROR, e)
                                 null
                             } finally {
-                                if (ownsOcrBitmap) ocrBitmap?.recycle()
+                                if (ownsOcrBitmap && ocrBitmap != null && !ocrBitmap!!.isRecycled) {
+                                    ocrBitmap?.recycle()
+                                }
                             }
                         }
                     }
@@ -427,7 +429,9 @@ object PageColorizer {
                                     }
                                 }
                             } finally {
-                                if (ownsOcrBitmap) ocrBitmap?.recycle()
+                                if (ownsOcrBitmap && ocrBitmap != null && !ocrBitmap!!.isRecycled) {
+                                    ocrBitmap?.recycle()
+                                }
                             }
                         }
                     }
@@ -462,7 +466,8 @@ object PageColorizer {
                         }
                         val src = when {
                             coloredBytes != null -> Buffer().write(coloredBytes)
-                            activeBitmap != null -> Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "direct_no_tx"))
+                            activeBitmap != null && !activeBitmap.isRecycled ->
+                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "direct_no_tx"))
                             else -> null
                         }
                         return@coroutineScope RunOutcome(src?.let { DisplayResult.Source(it) })
@@ -482,7 +487,8 @@ object PageColorizer {
                         }
                         val src = when {
                             coloredBytes != null -> Buffer().write(coloredBytes)
-                            activeBitmap != null -> Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_null"))
+                            activeBitmap != null && !activeBitmap.isRecycled ->
+                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_null"))
                             else -> Buffer().write(bytes)
                         }
                         return@coroutineScope RunOutcome(DisplayResult.Source(src))
@@ -513,17 +519,18 @@ object PageColorizer {
                     }
                     val fallbackSrc = when {
                         coloredBytes != null -> Buffer().write(coloredBytes)
-                        activeBitmap != null -> Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_fallback"))
+                        activeBitmap != null && !activeBitmap.isRecycled ->
+                            Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_fallback"))
                         else -> Buffer().write(bytes)
                     }
                     return@coroutineScope RunOutcome(DisplayResult.Source(fallbackSrc))
                 } finally {
-                    if (coloredBitmap != null && coloredBitmap !== retainedBitmapForCaller) {
+                    if (coloredBitmap != null && coloredBitmap !== retainedBitmapForCaller && !coloredBitmap.isRecycled) {
                         coloredBitmap.recycle()
                     }
                 }
             } finally {
-                if (ownsCurrentBitmap && currentBitmap != null && currentBitmap !== retainedBitmapForCaller) {
+                if (ownsCurrentBitmap && currentBitmap != null && currentBitmap !== retainedBitmapForCaller && !currentBitmap!!.isRecycled) {
                     currentBitmap?.recycle()
                 }
             }
@@ -583,14 +590,14 @@ object PageColorizer {
                             (upscalerEngine(context) ?: error("No upscaler model"))
                                 .process(current, AiConfig.upscaleMaxOutputPixels, PageResizer.MAX_SIDE)
                         }
-                        if (current !== working) current.recycle()
+                        if (current !== working && !current.isRecycled) current.recycle()
                         current = enlarged
                     }
                     if (finalPass) {
                         val refined = logStep("1f.acnetFinalPass(hash=$imageHash)") {
                             acnetFinalPass(context, current)
                         }
-                        if (refined !== current && current !== working) current.recycle()
+                        if (refined !== current && current !== working && !current.isRecycled) current.recycle()
                         current = refined
                     }
                 }
@@ -600,20 +607,20 @@ object PageColorizer {
                 original.recycle()
                 return null
             }
-            if (working !== original && current !== working) {
+            if (working !== original && current !== working && !working.isRecycled) {
                 working.recycle()
             }
-            original.recycle()
+            if (!original.isRecycled) original.recycle()
             return current
         } catch (e: CancellationException) {
-            if (current !== working && current !== original) current.recycle()
-            if (working !== original) working.recycle()
-            original.recycle()
+            if (current !== working && current !== original && !current.isRecycled) current.recycle()
+            if (working !== original && !working.isRecycled) working.recycle()
+            if (!original.isRecycled) original.recycle()
             throw e
         } catch (e: Throwable) {
-            if (current !== working && current !== original) current.recycle()
-            if (working !== original) working.recycle()
-            original.recycle()
+            if (current !== working && current !== original && !current.isRecycled) current.recycle()
+            if (working !== original && !working.isRecycled) working.recycle()
+            if (!original.isRecycled) original.recycle()
             val accelerated = doUpscale && AiConfig.upscaleAcceleration != Acceleration.CPU
             if (accelerated && !acceleratorFailed) {
                 acceleratorFailed = true
@@ -634,6 +641,8 @@ object PageColorizer {
         intensity: Float,
         pixels: Long,
     ): ColorizeResult? {
+        if (sourceBitmap.isRecycled) return null
+
         val file = cacheFile(context, baseName)
         if (file.isFile && file.length() > 0L) {
             file.setLastModified(System.currentTimeMillis())
@@ -679,14 +688,14 @@ object PageColorizer {
                         val saturated = logStep("3i.applySaturation(hash=$imageHash, sat=$saturation)") {
                             applySaturation(page, saturation)
                         }
-                        if (saturated !== page) page.recycle()
+                        if (saturated !== page && !page.isRecycled) page.recycle()
                         page = saturated
                     }
 
                     val filtered = logStep("3i2.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
                         applyColorizeDefaultOverlayFilter(page)
                     }
-                    if (filtered !== page) page.recycle()
+                    if (filtered !== page && !page.isRecycled) page.recycle()
                     page = filtered
 
                     page
@@ -714,6 +723,7 @@ object PageColorizer {
     private fun capSize(bitmap: Bitmap): Bitmap = PageResizer.fitTo(bitmap, AiConfig.upscaleMaxOutputPixels)
 
     private fun acnetFinalPass(context: Context, page: Bitmap): Bitmap {
+        if (!acnetReady(context)) return page
         val pixels = page.width.toLong() * page.height
         if (pixels > AiConfig.upscaleFinalPassMaxPixels) return page
         if (pixels * (14 + 4 * 21) > AiConfig.memoryBudgetBytes) return page
@@ -729,7 +739,7 @@ object PageColorizer {
         val restored = logStep("1f2.acnet.resizeTo(${page.width}x${page.height})") {
             PageResizer.resizeTo(enlarged, page.width, page.height)
         }
-        if (restored !== enlarged) enlarged.recycle()
+        if (restored !== enlarged && !enlarged.isRecycled) enlarged.recycle()
         return restored
     }
 
@@ -818,10 +828,10 @@ object PageColorizer {
             runCatching { saveCachedPage(cacheTarget, encoded) }
             return RunOutcome(DisplayResult.Source(Buffer().write(encoded)))
         } finally {
-            if (drawn != null && drawn !== retained) {
+            if (drawn != null && drawn !== retained && !drawn.isRecycled) {
                 drawn.recycle()
             }
-            if (decodedFallback != null && decodedFallback !== retained) {
+            if (decodedFallback != null && decodedFallback !== retained && !decodedFallback.isRecycled) {
                 decodedFallback.recycle()
             }
         }
@@ -857,7 +867,7 @@ object PageColorizer {
                 }
             }
         } finally {
-            original.recycle()
+            if (!original.isRecycled) original.recycle()
         }
     }
 
@@ -970,7 +980,7 @@ object PageColorizer {
             }
             return coloredPixels < pixels.size / 20
         } finally {
-            if (sample !== bitmap) sample.recycle()
+            if (sample !== bitmap && !sample.isRecycled) sample.recycle()
         }
     }
 
