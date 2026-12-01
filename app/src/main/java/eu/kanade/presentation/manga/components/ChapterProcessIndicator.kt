@@ -55,7 +55,7 @@ fun ChapterProcessIndicator(
         ChapterProcessState.Queued -> WorkingIndicator(enabled, null, modifier, onClick)
         is ChapterProcessState.Processing -> WorkingIndicator(enabled, state.progress, modifier, onClick)
         ChapterProcessState.Processed -> DoneIndicator(enabled, modifier, onClick)
-        ChapterProcessState.ProcessedFinal -> FinalIndicator(modifier)
+        ChapterProcessState.ProcessedFinal -> FinalIndicator(enabled, modifier, onClick)
         ChapterProcessState.Error -> FailedIndicator(enabled, modifier, onClick)
     }
 }
@@ -190,11 +190,23 @@ private fun DoneIndicator(
     }
 }
 
-/** The originals were replaced, so there is no menu: nothing can be redone or undone from here. */
+/**
+ * The originals were replaced by the processed pages. There is nothing separate to delete, but the button must not
+ * be dead (a tap that does nothing falls through to the chapter and opens it): the menu can process the pages
+ * again, or remove this mark so the button is normal again. The pages are never touched by the mark.
+ */
 @Composable
-private fun FinalIndicator(modifier: Modifier) {
+private fun FinalIndicator(enabled: Boolean, modifier: Modifier, onClick: (ChapterProcessAction) -> Unit) {
+    var isMenuExpanded by remember { mutableStateOf(false) }
     Box(
-        modifier = modifier.size(IconButtonTokens.StateLayerSize),
+        modifier = modifier
+            .size(IconButtonTokens.StateLayerSize)
+            .processClickable(
+                enabled = enabled,
+                hapticFeedback = LocalHapticFeedback.current,
+                onLongClick = { isMenuExpanded = true },
+                onClick = { isMenuExpanded = true },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -203,6 +215,27 @@ private fun FinalIndicator(modifier: Modifier) {
             modifier = Modifier.size(IndicatorSize),
             tint = MaterialTheme.colorScheme.tertiary,
         )
+        DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
+            DropdownMenuItem(
+                text = { Text(text = "The original pages were replaced") },
+                onClick = {},
+                enabled = false,
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Process these pages again") },
+                onClick = {
+                    onClick(ChapterProcessAction.START)
+                    isMenuExpanded = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Remove this mark (pages stay as they are)") },
+                onClick = {
+                    onClick(ChapterProcessAction.DELETE)
+                    isMenuExpanded = false
+                },
+            )
+        }
     }
 }
 
