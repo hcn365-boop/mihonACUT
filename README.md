@@ -16,6 +16,12 @@
 
 ### While You Read (Real Time)
 - **Colorize:** Colorize grayscale pages using the *Manga Light V6* ONNX model on-device while leaving already-colored pages untouched, with options for intensity, optional SAM guidance, and saturation boost.
+
+  <p align="center">
+    <img src="./.github/assets/colorize_sample1.jpg" width="45%" alt="Colorize sample 1" />
+    <img src="./.github/assets/colorize_sample2.jpg" width="45%" alt="Colorize sample 2" />
+  </p>
+
 - **Upscale & Clean:** Restore and upscale pages using **Anime4K** ONNX models (restoration step followed by x2 or GAN x2/x3/x4 upscaling) plus an optional ACNet pass, with pre-shrinking for large pages and output size caps to prevent reader crashes.
 - **Translate:** Detect and translate bubble text directly onto the page:
   - **OCR:** **ML Kit**, **PaddleOCR (PP-OCRv6, multilingual)**, or both combined.
