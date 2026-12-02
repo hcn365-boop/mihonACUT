@@ -436,11 +436,12 @@ class PageTextExtractor(
         block: TranslationBlock,
         recognizeCropBitmap: suspend (Bitmap) -> String,
     ): String {
-        val startX = max(0, block.x.roundToInt())
-        val startY = max(0, block.y.roundToInt())
-        val endX = min(bitmap.width, (block.x + block.width).roundToInt())
-        val endY = min(bitmap.height, (block.y + block.height).roundToInt())
-
+        val pad = 4f
+        val startX = max(0, (block.x - pad).roundToInt())
+        val startY = max(0, (block.y - pad).roundToInt())
+        val endX = min(bitmap.width, (block.x + block.width + pad).roundToInt())
+        
+        val endY = min(bitmap.height, (block.y + block.height + pad).roundToInt())
         val cropW = endX - startX
         val cropH = endY - startY
         if (cropW < 4 || cropH < 4) return block.text
