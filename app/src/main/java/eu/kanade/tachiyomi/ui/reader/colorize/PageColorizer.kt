@@ -138,7 +138,16 @@ object PageColorizer {
 
     fun isModelInstalled(context: Context): Boolean = modelFile(context).length() > 0
 
-    private fun acnetReady(context: Context): Boolean = upscalerModelFile(context).length() > 0L
+    private fun acnetReady(context: Context): Boolean {
+        if (upscalerModelFile(context).length() > 0L) return true
+        val cached = File(context.cacheDir, UPSCALER_FILE)
+        if (cached.exists() && cached.length() > 0L) return true
+        return try {
+            context.assets.open("anime4k/$UPSCALER_FILE").use { true }
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun releaseEngines() {
         logcat(LogPriority.DEBUG) { "[Perf] Releasing AI engines" }
