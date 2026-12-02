@@ -26,6 +26,8 @@ import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 import eu.kanade.tachiyomi.ui.reader.colorize.Anime4kModels
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -47,16 +49,28 @@ internal fun UpscalerModelsSection(prefs: AiPrefs) {
         pref.set(name)
         if (name.isEmpty() || Anime4kModels.isInstalled(context, name)) return
         scope.launch {
-            status = "Downloading $name..."
+            status = context.getString(MR.strings.ai_downloading_model.resourceId, name)
             try {
                 Anime4kModels.download(context, name, prefs.upscaleModelsBaseUrl.get()) { progress ->
-                    status = "Downloading $name ${(progress * 100).toInt()}%"
+                    status = context.getString(
+                        MR.strings.ai_downloading_model_progress.resourceId,
+                        name,
+                        (progress * 100).toInt(),
+                    )
                 }
-                Toast.makeText(context, "$name installed", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    context.getString(MR.strings.ai_model_installed_toast.resourceId, name),
+                    Toast.LENGTH_SHORT,
+                ).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Toast.makeText(context, e.message ?: "Download failed", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    context,
+                    e.message ?: context.getString(MR.strings.ai_download_failed.resourceId),
+                    Toast.LENGTH_LONG,
+                ).show()
             }
             status = ""
             refresh++
@@ -68,24 +82,26 @@ internal fun UpscalerModelsSection(prefs: AiPrefs) {
     fun label(name: String, list: List<Anime4kModels.Entry>, none: String): String =
         list.firstOrNull { it.name == name }?.label ?: none
 
+    val noneLabel = stringResource(MR.strings.none)
+
     PickRow(
-        label = "1. Clean before upscaling",
-        current = label(restore, Anime4kModels.restore, "None"),
-        items = listOf("" to "None") +
+        label = stringResource(MR.strings.ai_upscale_clean_step),
+        current = label(restore, Anime4kModels.restore, noneLabel),
+        items = listOf("" to noneLabel) +
             Anime4kModels.restore.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
         onPick = { pick(prefs.upscaleRestoreModel, it) },
     )
     PickRow(
-        label = "2. Upscale",
-        current = label(main, Anime4kModels.upscale, "None"),
-        items = listOf("" to "None") +
+        label = stringResource(MR.strings.ai_upscale_step),
+        current = label(main, Anime4kModels.upscale, noneLabel),
+        items = listOf("" to noneLabel) +
             Anime4kModels.upscale.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
         onPick = { pick(prefs.upscaleMainModel, it) },
     )
 
     val scale = Anime4kModels.scaleOf(restore) * Anime4kModels.scaleOf(main)
     Text(
-        text = if (status.isNotEmpty()) status else "The page becomes ×$scale larger. A tick marks models already on the phone.",
+        text = if (status.isNotEmpty()) status else stringResource(MR.strings.ai_upscale_scale_summary, scale),
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
     )
@@ -94,7 +110,7 @@ internal fun UpscalerModelsSection(prefs: AiPrefs) {
     OutlinedTextField(
         value = baseUrl,
         onValueChange = { prefs.upscaleModelsBaseUrl.set(it) },
-        label = { Text("Models folder link") },
+        label = { Text(stringResource(MR.strings.ai_upscale_models_url)) },
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
