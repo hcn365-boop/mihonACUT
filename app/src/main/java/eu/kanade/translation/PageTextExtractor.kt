@@ -136,12 +136,14 @@ class PageTextExtractor(
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
+                // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
                     imgHeight = bitmap.height.toFloat(),
                     collisionPaddingFactor = paddingFactor,
                     isHybrid = isHybridMode,
+                    expandBlocksEnabled = false,
                     resolveCollisionsEnabled = false,
                 )
                 if (mergedMlBlocks.isEmpty()) return null
@@ -205,13 +207,19 @@ class PageTextExtractor(
                 }
 
                 if (recognizedBlocks.isNotEmpty()) {
-                    TextBlockMerger.resolveCollisions(
+                    val expandedBlocks = TextBlockMerger.expandBlocks(
                         blocks = recognizedBlocks,
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
                     )
+                    TextBlockMerger.resolveCollisions(
+                        blocks = expandedBlocks,
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                    )
+                    page.blocks = expandedBlocks
                 }
-                page.blocks = recognizedBlocks
             }
         }
 
@@ -558,6 +566,7 @@ internal object TextBlockMerger {
         imgHeight: Float,
         collisionPaddingFactor: Float = 1.3f,
         isHybrid: Boolean = false,
+        expandBlocksEnabled: Boolean = true,
         resolveCollisionsEnabled: Boolean = true,
     ): MutableList<TranslationBlock> {
         if (blocks.isEmpty()) return mutableListOf()
@@ -619,7 +628,31 @@ internal object TextBlockMerger {
 
         if (mergedBlocks.isEmpty()) return mutableListOf()
 
-        val expandedBlocks = mergedBlocks.map { block ->
+        val resultBlocks = if (expandBlocksEnabled) {
+            expandBlocks(mergedBlocks, imgWidth, imgHeight, collisionPaddingFactor)
+        } else {
+            mergedBlocks.map { block ->
+                block.copy(
+                    text = block.text.replace("\n", " ").trim(),
+                    translation = block.translation?.replace("\n", " ")?.trim() ?: "",
+                )
+            }.toMutableList()
+        }
+
+        if (resolveCollisionsEnabled) {
+            resolveCollisions(resultBlocks, imgWidth, imgHeight)
+        }
+
+        return resultBlocks
+    }
+
+    internal fun expandBlocks(
+        blocks: List<TranslationBlock>,
+        imgWidth: Float,
+        imgHeight: Float,
+        collisionPaddingFactor: Float,
+    ): MutableList<TranslationBlock> {
+        return blocks.map { block ->
             val cleanedText = block.text.replace("\n", " ").trim()
             val cleanedTranslation = block.translation?.replace("\n", " ")?.trim() ?: ""
 
@@ -649,12 +682,6 @@ internal object TextBlockMerger {
                 y = newY.coerceIn(0f, imgHeight - newHeight.coerceAtMost(imgHeight)),
             )
         }.toMutableList()
-
-        if (resolveCollisionsEnabled) {
-            resolveCollisions(expandedBlocks, imgWidth, imgHeight)
-        }
-
-        return expandedBlocks
     }
 
     internal fun resolveCollisions(blocks: MutableList<TranslationBlock>, imgWidth: Float, imgHeight: Float) {
