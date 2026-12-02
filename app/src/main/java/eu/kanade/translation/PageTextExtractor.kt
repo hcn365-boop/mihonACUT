@@ -136,12 +136,14 @@ class PageTextExtractor(
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
+                // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
                     imgHeight = bitmap.height.toFloat(),
                     collisionPaddingFactor = paddingFactor,
                     isHybrid = isHybridMode,
+                    expandBlocksEnabled = false,
                     resolveCollisionsEnabled = false,
                 )
                 if (mergedMlBlocks.isEmpty()) return null
@@ -205,13 +207,19 @@ class PageTextExtractor(
                 }
 
                 if (recognizedBlocks.isNotEmpty()) {
-                    TextBlockMerger.resolveCollisions(
+                    val expandedBlocks = TextBlockMerger.expandBlocks(
                         blocks = recognizedBlocks,
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
                     )
+                    TextBlockMerger.resolveCollisions(
+                        blocks = expandedBlocks,
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                    )
+                    page.blocks = expandedBlocks
                 }
-                page.blocks = recognizedBlocks
             }
         }
 
@@ -428,11 +436,10 @@ class PageTextExtractor(
         block: TranslationBlock,
         recognizeCropBitmap: suspend (Bitmap) -> String,
     ): String {
-        val pad = 4f
-        val startX = max(0, (block.x - pad).roundToInt())
-        val startY = max(0, (block.y - pad).roundToInt())
-        val endX = min(bitmap.width, (block.x + block.width + pad).roundToInt())
-        val endY = min(bitmap.height, (block.y + block.height + pad).roundToInt())
+        val startX = max(0, block.x.roundToInt())
+        val startY = max(0, block.y.roundToInt())
+        val endX = min(bitmap.width, (block.x + block.width).roundToInt())
+        val endY = min(bitmap.height, (block.y + block.height).roundToInt())
 
         val cropW = endX - startX
         val cropH = endY - startY
@@ -559,6 +566,7 @@ internal object TextBlockMerger {
         imgHeight: Float,
         collisionPaddingFactor: Float = 1.3f,
         isHybrid: Boolean = false,
+        expandBlocksEnabled: Boolean = true,
         resolveCollisionsEnabled: Boolean = true,
     ): MutableList<TranslationBlock> {
         if (blocks.isEmpty()) return mutableListOf()
@@ -620,37 +628,8 @@ internal object TextBlockMerger {
 
         if (mergedBlocks.isEmpty()) return mutableListOf()
 
-        val expandedBlocks = if (!isHybrid) {
-            mergedBlocks.map { block ->
-                val cleanedText = block.text.replace("\n", " ").trim()
-                val cleanedTranslation = block.translation?.replace("\n", " ")?.trim() ?: ""
-
-                val textRatio = (cleanedTranslation.length.toFloat() / cleanedText.length.coerceAtLeast(1))
-                    .coerceIn(1.0f, 1.25f)
-                val finalScale = sqrt(textRatio.toDouble()).toFloat()
-
-                var newHeight: Float
-                var newWidth: Float
-                if (abs(block.angle) in 70.0..110.0) {
-                    newHeight = block.height * finalScale
-                    newWidth = block.width * finalScale * collisionPaddingFactor
-                } else {
-                    newHeight = block.height * finalScale * collisionPaddingFactor
-                    newWidth = block.width * finalScale
-                }
-
-                val newX = block.x - (newWidth - block.width) / 2f
-                val newY = block.y - (newHeight - block.height) / 2f
-
-                block.copy(
-                    text = cleanedText,
-                    translation = cleanedTranslation,
-                    width = newWidth.coerceAtMost(imgWidth),
-                    height = newHeight.coerceAtMost(imgHeight),
-                    x = newX.coerceIn(0f, imgWidth - newWidth.coerceAtMost(imgWidth)),
-                    y = newY.coerceIn(0f, imgHeight - newHeight.coerceAtMost(imgHeight)),
-                )
-            }.toMutableList()
+        val resultBlocks = if (expandBlocksEnabled) {
+            expandBlocks(mergedBlocks, imgWidth, imgHeight, collisionPaddingFactor)
         } else {
             mergedBlocks.map { block ->
                 block.copy(
@@ -661,10 +640,48 @@ internal object TextBlockMerger {
         }
 
         if (resolveCollisionsEnabled) {
-            resolveCollisions(expandedBlocks, imgWidth, imgHeight)
+            resolveCollisions(resultBlocks, imgWidth, imgHeight)
         }
 
-        return expandedBlocks
+        return resultBlocks
+    }
+
+    internal fun expandBlocks(
+        blocks: List<TranslationBlock>,
+        imgWidth: Float,
+        imgHeight: Float,
+        collisionPaddingFactor: Float,
+    ): MutableList<TranslationBlock> {
+        return blocks.map { block ->
+            val cleanedText = block.text.replace("\n", " ").trim()
+            val cleanedTranslation = block.translation?.replace("\n", " ")?.trim() ?: ""
+
+            val textRatio = (cleanedTranslation.length.toFloat() / cleanedText.length.coerceAtLeast(1))
+                .coerceIn(1.0f, 1.25f)
+            val finalScale = sqrt(textRatio.toDouble()).toFloat()
+
+            var newHeight: Float
+            var newWidth: Float
+            if (abs(block.angle) in 70.0..110.0) {
+                newHeight = block.height * finalScale
+                newWidth = block.width * finalScale * collisionPaddingFactor
+            } else {
+                newHeight = block.height * finalScale * collisionPaddingFactor
+                newWidth = block.width * finalScale
+            }
+
+            val newX = block.x - (newWidth - block.width) / 2f
+            val newY = block.y - (newHeight - block.height) / 2f
+
+            block.copy(
+                text = cleanedText,
+                translation = cleanedTranslation,
+                width = newWidth.coerceAtMost(imgWidth),
+                height = newHeight.coerceAtMost(imgHeight),
+                x = newX.coerceIn(0f, imgWidth - newWidth.coerceAtMost(imgWidth)),
+                y = newY.coerceIn(0f, imgHeight - newHeight.coerceAtMost(imgHeight)),
+            )
+        }.toMutableList()
     }
 
     internal fun resolveCollisions(blocks: MutableList<TranslationBlock>, imgWidth: Float, imgHeight: Float) {
