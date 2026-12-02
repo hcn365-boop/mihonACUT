@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
@@ -20,6 +21,8 @@ import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -28,6 +31,7 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 @Composable
 internal fun TranslationTestButton(prefs: AiPrefs) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var running by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
@@ -39,7 +43,7 @@ internal fun TranslationTestButton(prefs: AiPrefs) {
             // The settings of the tab that is open (real-time or batch), not only the real-time ones.
             val settings = AiConfig.translationFor(prefs)?.settings
             if (settings == null) {
-                result = "Translation is turned off."
+                result = context.getString(MR.strings.ai_translate_test_disabled.resourceId)
                 return@TextButton
             }
             running = true
@@ -61,26 +65,39 @@ internal fun TranslationTestButton(prefs: AiPrefs) {
                         )
                         settings.engine.build(settings).use { it.translate(mutableMapOf("test" to page)) }
                         val translated = page.blocks.first().translation
-                        "${settings.engine.label}\n\n${translated.ifBlank { "(empty result)" }}"
+                        "${settings.engine.label}\n\n${
+                            translated.ifBlank { context.getString(MR.strings.ai_translate_test_empty.resourceId) }
+                        }"
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        "Error: ${e.message ?: e::class.java.simpleName}"
+                        context.getString(
+                            MR.strings.ai_translate_test_error.resourceId,
+                            e.message ?: e::class.java.simpleName,
+                        )
                     }
                 }
                 running = false
             }
         },
     ) {
-        Text(if (running) "Testing..." else "Test translation engine")
+        Text(
+            stringResource(
+                if (running) MR.strings.ai_translate_testing else MR.strings.ai_translate_test_button,
+            ),
+        )
     }
 
     result?.let { text ->
         AlertDialog(
             onDismissRequest = { result = null },
-            title = { Text("Engine test") },
+            title = { Text(stringResource(MR.strings.ai_translate_test_title)) },
             text = { Text(text) },
-            confirmButton = { TextButton(onClick = { result = null }) { Text("OK") } },
+            confirmButton = {
+                TextButton(onClick = { result = null }) {
+                    Text(stringResource(MR.strings.action_ok))
+                }
+            },
         )
     }
 }
