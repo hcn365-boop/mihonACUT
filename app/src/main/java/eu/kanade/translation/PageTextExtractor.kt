@@ -17,6 +17,7 @@ import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import java.io.Closeable
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -545,6 +546,12 @@ internal object TextBlockMerger {
     private val urlPattern = Regex("(?i)(https?://\\S+|www\\.\\S+|\\S+\\.(com|net|org|io|me|cc|tv|info))")
     private val symbolsFilterPattern = Regex("""[_~•°^@#$&|\-]""")
 
+    private const val MAX_ITERATIONS = 40       // بدل 8
+    private const val GAP_PX = 2f               // مسافة أمان بين الفقاعات
+    private const val MAX_DRIFT_FACTOR = 0.9f   // أقصى ابتعاد عن المكان الأصلي (نسبة من أكبر بُعد للصندوق)
+    private const val SHRINK_STEP = 0.93f
+    private const val MAX_SHRINK_STEPS = 5
+
     fun merge(
         blocks: List<TranslationBlock>,
         imgWidth: Float,
@@ -650,166 +657,95 @@ internal object TextBlockMerger {
         return expandedBlocks
     }
 
-    private data class PairMoveCandidate(
-        val ax: Float,
-        val ay: Float,
-        val bx: Float,
-        val by: Float,
-        val otherCollisions: Int,
-        val totalDisplacement: Float,
-    )
-
     internal fun resolveCollisions(blocks: MutableList<TranslationBlock>, imgWidth: Float, imgHeight: Float) {
-        val iterations = 8
-        for (step in 0 until iterations) {
-            var collisionsResolved = 0
-            for (i in blocks.indices) {
-                for (j in i + 1 until blocks.size) {
-                    val a = blocks[i]
-                    val b = blocks[j]
-                    if (!isOverlapping(a, b)) continue
-                    collisionsResolved++
+        val n = blocks.size
+        if (n < 2) return
 
-                    val areaA = max(1f, a.width * a.height)
-                    val areaB = max(1f, b.width * b.height)
-                    val invA = 1f / areaA
-                    val invB = 1f / areaB
-                    val shareA = (invA / (invA + invB)).coerceIn(0.2f, 0.8f)
+        val origX = FloatArray(n) { blocks[it].x }
+        val origY = FloatArray(n) { blocks[it].y }
+        val maxDrift = FloatArray(n) { max(blocks[it].width, blocks[it].height) * MAX_DRIFT_FACTOR }
+
+        // يحرّك صندوقاً مع احترام حدود الصورة وحدّ الابتعاد، ويرجع الإزاحة الفعلية
+        fun shift(idx: Int, dx: Float, dy: Float): FloatArray {
+            val b = blocks[idx]
+            val minX = max(0f, origX[idx] - maxDrift[idx])
+            val maxX = max(minX, min(imgWidth - b.width, origX[idx] + maxDrift[idx]))
+            val minY = max(0f, origY[idx] - maxDrift[idx])
+            val maxY = max(minY, min(imgHeight - b.height, origY[idx] + maxDrift[idx]))
+            val nx = (b.x + dx).coerceIn(minX, maxX)
+            val ny = (b.y + dy).coerceIn(minY, maxY)
+            blocks[idx] = b.copy(x = nx, y = ny)
+            return floatArrayOf(nx - b.x, ny - b.y)
+        }
+
+        // الصندوق الأصغر والأقرب لمكانه الأصلي يتحرك أكثر
+        fun mobility(idx: Int): Float {
+            val b = blocks[idx]
+            val area = max(1f, b.width * b.height)
+            val drift = hypot(b.x - origX[idx], b.y - origY[idx])
+            return (1f / area) / (1f + drift / max(1f, maxDrift[idx]))
+        }
+
+        for (iter in 0 until MAX_ITERATIONS) {
+            var anyCollision = false
+
+            for (i in 0 until n) {
+                for (j in i + 1 until n) {
+                    // MTV: أقصر متجه يفصل A عن B (يدفع A بعيداً عن B)
+                    val mtv = separationVector(blocks[i], blocks[j]) ?: continue
+                    anyCollision = true
+
+                    val mA = mobility(i)
+                    val mB = mobility(j)
+                    val shareA = (mA / (mA + mB)).coerceIn(0.15f, 0.85f)
                     val shareB = 1f - shareA
 
-                    val candidates = buildSeparationCandidates(a, b, shareA, shareB, imgWidth, imgHeight, blocks)
-                    val best = candidates.minWithOrNull(
-                        compareBy<PairMoveCandidate> { it.otherCollisions }
-                            .thenBy { it.totalDisplacement },
-                    )
+                    val appliedA = shift(i, mtv[0] * shareA, mtv[1] * shareA)
+                    val appliedB = shift(j, -mtv[0] * shareB, -mtv[1] * shareB)
 
-                    if (best != null) {
-                        blocks[i] = a.copy(x = best.ax, y = best.ay)
-                        blocks[j] = b.copy(x = best.bx, y = best.by)
-                    }
-
-                    if (isOverlapping(blocks[i], blocks[j])) {
-                        val smallerIdx = if (areaA <= areaB) i else j
-                        val smaller = blocks[smallerIdx]
-                        val shrinkFactor = 1.0f / AiConfig.translateCollisionPadding.coerceAtLeast(1.05f)
-                        val newW = max(1f, smaller.width * shrinkFactor)
-                        val newH = max(1f, smaller.height * shrinkFactor)
-                        blocks[smallerIdx] = smaller.copy(
-                            width = newW,
-                            height = newH,
-                            x = (smaller.x + (smaller.width - newW) / 2f)
-                                .coerceIn(0f, max(0f, imgWidth - newW)),
-                            y = (smaller.y + (smaller.height - newH) / 2f)
-                                .coerceIn(0f, max(0f, imgHeight - newH)),
-                        )
+                    // ما لم يتحقق بسبب الحدود يُحوَّل للصندوق الآخر
+                    val missX = mtv[0] - (appliedA[0] - appliedB[0])
+                    val missY = mtv[1] - (appliedA[1] - appliedB[1])
+                    if (abs(missX) > 0.5f || abs(missY) > 0.5f) {
+                        val extraB = shift(j, -missX, -missY)
+                        val stillX = missX + extraB[0]
+                        val stillY = missY + extraB[1]
+                        if (abs(stillX) > 0.5f || abs(stillY) > 0.5f) shift(i, stillX, stillY)
                     }
                 }
             }
-            if (collisionsResolved == 0) break
+            if (!anyCollision) return
+        }
+
+        // آخر حل: تصغير تدريجي للأصغر (وليس مرة واحدة كبيرة)
+        for (i in 0 until n) {
+            for (j in i + 1 until n) {
+                var steps = 0
+                while (steps < MAX_SHRINK_STEPS && isOverlapping(blocks[i], blocks[j])) {
+                    val a = blocks[i]
+                    val b = blocks[j]
+                    val idx = if (a.width * a.height <= b.width * b.height) i else j
+                    blocks[idx] = shrinkAroundCenter(blocks[idx], SHRINK_STEP, imgWidth, imgHeight)
+                    steps++
+                }
+            }
         }
     }
 
-    private fun buildSeparationCandidates(
-        a: TranslationBlock,
+    private fun shrinkAroundCenter(
         b: TranslationBlock,
-        shareA: Float,
-        shareB: Float,
+        factor: Float,
         imgWidth: Float,
         imgHeight: Float,
-        blocks: List<TranslationBlock>? = null,
-    ): List<PairMoveCandidate> {
-        val cxA = a.x + a.width / 2f
-        val cyA = a.y + a.height / 2f
-        val cxB = b.x + b.width / 2f
-        val cyB = b.y + b.height / 2f
-
-        val overlapX = max(0f, min(a.x + a.width, b.x + b.width) - max(a.x, b.x))
-        val overlapY = max(0f, min(a.y + a.height, b.y + b.height) - max(a.y, b.y))
-
-        val signX = when {
-            cxA < cxB -> -1f
-            cxA > cxB -> 1f
-            else -> if (a.x <= b.x) -1f else 1f
-        }
-        val signY = when {
-            cyA < cyB -> -1f
-            cyA > cyB -> 1f
-            else -> if (a.y <= b.y) -1f else 1f
-        }
-
-        val sepX = overlapX + 1f
-        val sepY = overlapY + 1f
-
-        val rawPairs = mutableListOf<Pair<Pair<Float, Float>, Pair<Float, Float>>>()
-
-        fun addPair(dAx: Float, dAy: Float, dBx: Float, dBy: Float) {
-            rawPairs.add((dAx to dAy) to (dBx to dBy))
-        }
-
-        val preferHorizontal = if (overlapX > 0f && overlapY > 0f) {
-            overlapX <= overlapY
-        } else {
-            overlapX > 0f
-        }
-
-        if (preferHorizontal) {
-            addPair(signX * sepX * shareA, 0f, -signX * sepX * shareB, 0f)
-            addPair(0f, signY * sepY * shareA, 0f, -signY * sepY * shareB)
-            addPair(signX * sepX * shareA * 0.7f, signY * sepY * shareA * 0.7f, -signX * sepX * shareB * 0.7f, -signY * sepY * shareB * 0.7f)
-        } else {
-            addPair(0f, signY * sepY * shareA, 0f, -signY * sepY * shareB)
-            addPair(signX * sepX * shareA, 0f, -signX * sepX * shareB, 0f)
-            addPair(signX * sepX * shareA * 0.7f, signY * sepY * shareA * 0.7f, -signX * sepX * shareB * 0.7f, -signY * sepY * shareB * 0.7f)
-        }
-
-        val avgAngle = (a.angle + b.angle) / 2f
-        if (abs(avgAngle) > 20f && abs(avgAngle) < 160f) {
-            val rad = Math.toRadians(avgAngle.toDouble())
-            var axisX = cos(rad).toFloat()
-            var axisY = sin(rad).toFloat()
-            val dot = axisX * (cxA - cxB) + axisY * (cyA - cyB)
-            if (dot < 0f) {
-                axisX = -axisX
-                axisY = -axisY
-            }
-            val mag = max(sepX, sepY)
-            addPair(axisX * mag * shareA, axisY * mag * shareA, -axisX * mag * shareB, -axisY * mag * shareB)
-        }
-
-        val maxAX = max(0f, imgWidth - a.width)
-        val maxAY = max(0f, imgHeight - a.height)
-        val maxBX = max(0f, imgWidth - b.width)
-        val maxBY = max(0f, imgHeight - b.height)
-
-        return rawPairs.map { (moveA, moveB) ->
-            val nextAX = (a.x + moveA.first).coerceIn(0f, maxAX)
-            val nextAY = (a.y + moveA.second).coerceIn(0f, maxAY)
-            val nextBX = (b.x + moveB.first).coerceIn(0f, maxBX)
-            val nextBY = (b.y + moveB.second).coerceIn(0f, maxBY)
-
-            val movedA = a.copy(x = nextAX, y = nextAY)
-            val movedB = b.copy(x = nextBX, y = nextBY)
-
-            var otherCollisions = if (isOverlapping(movedA, movedB)) 1 else 0
-            if (blocks != null) {
-                for (k in blocks.indices) {
-                    val other = blocks[k]
-                    if (other === a || other === b) continue
-                    if (isOverlapping(movedA, other)) otherCollisions++
-                    if (isOverlapping(movedB, other)) otherCollisions++
-                }
-            }
-
-            val disp = abs(nextAX - a.x) + abs(nextAY - a.y) + abs(nextBX - b.x) + abs(nextBY - b.y)
-            PairMoveCandidate(
-                ax = nextAX,
-                ay = nextAY,
-                bx = nextBX,
-                by = nextBY,
-                otherCollisions = otherCollisions,
-                totalDisplacement = disp,
-            )
-        }
+    ): TranslationBlock {
+        val newW = max(1f, b.width * factor)
+        val newH = max(1f, b.height * factor)
+        return b.copy(
+            width = newW,
+            height = newH,
+            x = (b.x + (b.width - newW) / 2f).coerceIn(0f, max(0f, imgWidth - newW)),
+            y = (b.y + (b.height - newH) / 2f).coerceIn(0f, max(0f, imgHeight - newH)),
+        )
     }
 
     private fun isOverlapping(a: TranslationBlock, b: TranslationBlock): Boolean {
@@ -817,37 +753,55 @@ internal object TextBlockMerger {
             return a.x < b.x + b.width && a.x + a.width > b.x &&
                 a.y < b.y + b.height && a.y + a.height > b.y
         }
-        return checkOBBOverlap(a, b)
+        return separationVector(a, b) != null
     }
 
-    private fun checkOBBOverlap(a: TranslationBlock, b: TranslationBlock): Boolean {
+    /**
+     * SAT على المستطيلات المدوّرة. يرجع null إن لم يوجد تصادم،
+     * وإلا متجه الدفع الأدنى (MTV) الذي يُبعد A عن B، مع هامش GAP_PX.
+     * يعمل صحيحاً مع الفقاعات المائلة والعمودية، بدل تقريب الفصل بمحاور X/Y فقط.
+     */
+    private fun separationVector(a: TranslationBlock, b: TranslationBlock): FloatArray? {
         val radA = Math.toRadians(a.angle.toDouble())
         val cosA = cos(radA).toFloat()
         val sinA = sin(radA).toFloat()
-        val cxA = a.x + a.width / 2f
-        val cyA = a.y + a.height / 2f
-        val hwA = a.width / 2f
-        val hhA = a.height / 2f
-
         val radB = Math.toRadians(b.angle.toDouble())
         val cosB = cos(radB).toFloat()
         val sinB = sin(radB).toFloat()
-        val cxB = b.x + b.width / 2f
-        val cyB = b.y + b.height / 2f
+
+        val hwA = a.width / 2f
+        val hhA = a.height / 2f
         val hwB = b.width / 2f
         val hhB = b.height / 2f
 
-        val dx = cxB - cxA
-        val dy = cyB - cyA
+        // من B إلى A
+        val dx = (a.x + hwA) - (b.x + hwB)
+        val dy = (a.y + hhA) - (b.y + hhB)
 
-        fun testAxis(axisX: Float, axisY: Float): Boolean {
-            val distance = abs(dx * axisX + dy * axisY)
-            val radiusA = hwA * abs(cosA * axisX + sinA * axisY) + hhA * abs(-sinA * axisX + cosA * axisY)
-            val radiusB = hwB * abs(cosB * axisX + sinB * axisY) + hhB * abs(-sinB * axisX + cosB * axisY)
-            return distance <= (radiusA + radiusB)
+        val axes = floatArrayOf(cosA, sinA, -sinA, cosA, cosB, sinB, -sinB, cosB)
+
+        var best = Float.MAX_VALUE
+        var bestX = 0f
+        var bestY = 0f
+
+        for (k in 0 until 4) {
+            val ax = axes[2 * k]
+            val ay = axes[2 * k + 1]
+            val dist = dx * ax + dy * ay
+            val rA = hwA * abs(cosA * ax + sinA * ay) + hhA * abs(-sinA * ax + cosA * ay)
+            val rB = hwB * abs(cosB * ax + sinB * ay) + hhB * abs(-sinB * ax + cosB * ay)
+            val overlap = rA + rB - abs(dist)
+            if (overlap <= 0f) return null // محور فاصل => لا تصادم
+            if (overlap < best) {
+                best = overlap
+                val s = if (dist >= 0f) 1f else -1f
+                bestX = ax * s
+                bestY = ay * s
+            }
         }
 
-        return testAxis(cosA, sinA) && testAxis(-sinA, cosA) && testAxis(cosB, sinB) && testAxis(-sinB, cosB)
+        val len = best + GAP_PX
+        return floatArrayOf(bestX * len, bestY * len)
     }
 
     private fun shouldMergeTextBlock(r1: TranslationBlock, r2: TranslationBlock, isHybrid: Boolean): Boolean {
