@@ -3,6 +3,7 @@
 <a href="https://mihon.app">
     <img src="./.github/assets/mihonACUT-logo-512.png" alt="Mihon logo" title="Mihon logo" width="80"/>
 </a>
+
 # mihonACUT
 *(mihon Auto colorizing + upscaling + translation)*
 
