@@ -1,10 +1,15 @@
+<div align="center">
+
+<a href="https://mihon.app">
+    <img src="./.github/assets/mihonACUT-logo-512.png" alt="Mihon logo" title="Mihon logo" width="80"/>
+</a>
 # mihonACUT
 *(mihon Auto colorizing + upscaling + translation)*
 
 > **Status: Experimental.** Built and tested in a limited setup. Expect rough edges, and read the [limitations](#limitations) before relying on it.
 >
 > **mihonACUT** is an independent, experimental fork of [Mihon](https://github.com/mihonapp/mihon) and is **not affiliated with** the Mihon team. It installs as a separate app with its own data.
-
+</div>
 ## What It Adds
 
 ### While You Read (Real Time)
