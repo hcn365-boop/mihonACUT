@@ -1108,4 +1108,101 @@
     <string name="donationCampaign.paragraph3">Regardless, Mihon will continue to be maintained by me and the volunteers, and it will stay open source.</string>
     <string name="donationCampaign.contactPlatform">Discord</string>
     <string name="donationCampaign.dismiss">Dismiss</string>
+
+    <!-- AI Colorizer, Upscaler & Translation Settings -->
+    <string name="ai_manga_override">Use separate settings for this manga</string>
+    <string name="ai_colorize_enabled">Colorize pages (Manga Light V6)</string>
+    <string name="ai_colorize_intensity">Color intensity</string>
+    <string name="ai_colorize_saturation_enabled">Boost color saturation of processed pages</string>
+    <string name="ai_colorize_saturation">Saturation</string>
+    <string name="ai_colorize_use_sam">Use the SAM features guide</string>
+    <string name="ai_colorizer_model">Colorizer model</string>
+    <string name="ai_colorizer_model_url">Colorizer model link</string>
+    <string name="ai_colorize_max_mp">Colorize: largest page</string>
+    <string name="ai_colorize_preload">Pages colorized ahead</string>
+    <string name="ai_model_installed">Installed</string>
+    <string name="ai_model_not_installed">Not installed</string>
+    <string name="ai_model_download">Download</string>
+    <string name="ai_model_import">Import file</string>
+    <string name="ai_model_installing">Installing...</string>
+    <string name="ai_model_install_success">Model installed</string>
+    <string name="ai_model_install_failed">Installation failed</string>
+    <string name="ai_downloading_progress">Downloading %1$d%%</string>
+    <string name="ai_downloading_model">Downloading %1$s...</string>
+    <string name="ai_downloading_model_progress">Downloading %1$s %2$d%%</string>
+    <string name="ai_model_installed_toast">%1$s installed</string>
+    <string name="ai_download_failed">Download failed</string>
+
+    <string name="ai_upscale_enabled">Upscale pages</string>
+    <string name="ai_upscale_pipeline_order">Steps run in this order: 1 shrink, 2 clean, 3 upscale, 4 final pass.</string>
+    <string name="ai_upscale_shrink_enabled">1. Shrink big pages first</string>
+    <string name="ai_upscale_shrink_side">Shrink to short side</string>
+    <string name="ai_upscale_clean_step">1. Clean before upscaling</string>
+    <string name="ai_upscale_step">2. Upscale</string>
+    <string name="ai_upscale_scale_summary">The page becomes ×%1$d larger. A tick marks models already on the phone.</string>
+    <string name="ai_upscale_models_url">Models folder link</string>
+    <string name="ai_upscale_final_pass">4. Final pass with Anime4K ACNet</string>
+    <string name="ai_upscale_final_keep_size">Keep the page size after the final pass</string>
+    <string name="ai_upscale_final_max_mp">Final pass: largest page</string>
+    <string name="ai_upscale_max_mp">Upscale: largest page</string>
+    <string name="ai_upscale_max_output_mp">Upscale: largest result</string>
+    <string name="ai_upscale_preload">Pages upscaled ahead</string>
+
+    <string name="ai_accel_summary">Hardware for AI models. NNAPI can use the GPU or NPU if the phone supports it; if it fails, the app switches back to the CPU until it is restarted.</string>
+    <string name="ai_colorize_runs_on">Colorizer runs on</string>
+    <string name="ai_upscale_runs_on">Upscaler runs on</string>
+    <string name="ai_cpu_threads">CPU threads for AI models (0 = automatic)</string>
+    <string name="ai_memory_budget">Memory allowed per page (estimate)</string>
+    <string name="ai_cache_size">Processed pages cache</string>
+    <string name="ai_page_preload">Pages downloaded ahead</string>
+
+    <string name="ai_translate_enabled">Translate pages</string>
+    <string name="ai_translate_ocr_mode">Text recognition (OCR)</string>
+    <string name="ai_translate_hybrid_paddle">Use Paddle for bubble size and position after ML Kit crop</string>
+    <string name="ai_translate_source_lang">Language of the page</string>
+    <string name="ai_translate_auto_lang">Choose the page language automatically for each manga</string>
+    <string name="ai_translate_auto_from_title">Read it from the title tags, like (Japanese)</string>
+    <string name="ai_translate_auto_from_source">Use the language of the source</string>
+    <string name="ai_translate_confirm_lang">Check each page\'s language after reading it (ML Kit)</string>
+    <string name="ai_translate_filter_words_enabled">Remove bubbles that contain certain words</string>
+    <string name="ai_translate_filter_words">Words, separated by commas</string>
+    <string name="ai_translate_latin_filter_enabled">Remove Latin bubbles with few different letters</string>
+    <string name="ai_translate_latin_min_letters">Fewest different letters to keep a bubble</string>
+    <string name="ai_translate_latin_keep_common">Keep common short English words (I, is, or, the, you...)</string>
+    <string name="ai_translate_latin_keep_words">Words to keep, separated by commas</string>
+    <string name="ai_translate_skip_same_lang">Do not translate when the page is already in the target language</string>
+    <string name="ai_translate_force_manga_stop">Stop translating this manga when the language is the same</string>
+    <string name="ai_translate_force_manga_start">Translate this manga anyway</string>
+    <string name="ai_translate_to">Translate to</string>
+    <string name="ai_translate_engine">Translation engine</string>
+    <string name="ai_translate_font">Font</string>
+    <string name="ai_translate_model_name">Model name</string>
+    <string name="ai_translate_api_key">API key</string>
+    <string name="ai_translate_temperature">Temperature</string>
+    <string name="ai_translate_max_tokens">Max output tokens</string>
+    <string name="ai_translate_server_url">Server address</string>
+    <string name="ai_translate_collision_padding">Bubble expansion &amp; padding</string>
+    <string name="ai_translate_pages_per_request">Pages per request</string>
+    <string name="ai_translate_max_chars">Max characters per request</string>
+    <string name="ai_translate_max_wait">Wait before sending a partial request</string>
+    <string name="ai_translate_preload">Pages read ahead for translation</string>
+    <string name="ai_translate_ocr_fallback">This OCR engine cannot read %1$s; ML Kit reads it instead.</string>
+
+    <string name="ai_translate_test_button">Test translation engine</string>
+    <string name="ai_translate_testing">Testing...</string>
+    <string name="ai_translate_test_title">Engine test</string>
+    <string name="ai_translate_test_disabled">Translation is turned off.</string>
+    <string name="ai_translate_test_empty">(empty result)</string>
+    <string name="ai_translate_test_error">Error: %1$s</string>
+
+    <string name="ai_translate_delete_chapter">Delete the translations of this chapter</string>
+    <string name="ai_translate_delete_chapter_desc">The saved translations of this chapter are deleted. The pages are not changed, and the chapter is translated again the next time it is read.</string>
+    <string name="ai_translate_delete_manga">Delete the translations of this manga</string>
+    <string name="ai_translate_delete_manga_desc">The saved translations of this whole manga are deleted. The pages are not changed.</string>
+    <string name="ai_translate_delete_all">Delete all saved translations</string>
+    <string name="ai_translate_delete_all_desc">Every saved translation of every manga is deleted, also the translation files kept next to the chapters. The pages are not changed.</string>
+    <string name="ai_translate_delete_all_with_size">%1$s (%2$d KB)</string>
+    <string name="ai_translate_delete_confirm_title">%1$s?</string>
+    <string name="ai_translate_deleted_count">Deleted %1$d saved texts</string>
+    <string name="ai_translate_deleted_done">Deleted</string>
 </resources>
