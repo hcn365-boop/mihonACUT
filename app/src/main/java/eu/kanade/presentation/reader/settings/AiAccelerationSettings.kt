@@ -18,11 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.reader.colorize.Acceleration
-import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
-import tachiyomi.core.common.preference.Preference
-import tachiyomi.presentation.core.components.SliderItem
-import tachiyomi.presentation.core.util.collectAsState
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
+import tachiyomi.core.common.preference.Preference
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 
 /**
  * Where the colorizer and the upscaler run. NNAPI may use the GPU or NPU, or may be slower or give
@@ -32,20 +33,19 @@ import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 @Composable
 internal fun AccelerationSection(prefs: AiPrefs) {
     Text(
-        text = "Hardware for AI models. NNAPI can use the GPU or NPU if the phone supports it; if it fails, " +
-            "the app switches back to the CPU until it is restarted.",
+        text = stringResource(MR.strings.ai_accel_summary),
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
-    AccelerationRow("Colorizer runs on", prefs.colorizeAcceleration)
-    AccelerationRow("Upscaler runs on", prefs.upscaleAcceleration)
+    AccelerationRow(stringResource(MR.strings.ai_colorize_runs_on), prefs.colorizeAcceleration)
+    AccelerationRow(stringResource(MR.strings.ai_upscale_runs_on), prefs.upscaleAcceleration)
 
     val threads by prefs.aiThreads.collectAsState()
     SliderItem(
-        label = "CPU threads for AI models (0 = automatic)",
+        label = stringResource(MR.strings.ai_cpu_threads),
         value = threads,
         valueRange = 0..8,
-        valueString = if (threads == 0) "Auto" else "$threads",
+        valueString = if (threads == 0) stringResource(MR.strings.label_auto) else "$threads",
         onChange = { prefs.aiThreads.set(it) },
     )
 }
