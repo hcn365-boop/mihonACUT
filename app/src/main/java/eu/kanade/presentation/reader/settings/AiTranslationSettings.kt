@@ -23,88 +23,118 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
-import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.translation.MangaTranslationContext
 import eu.kanade.translation.OcrLanguages
 import eu.kanade.translation.OcrMode
 import eu.kanade.translation.TranslationFont
-import eu.kanade.translation.TranslationStore
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import eu.kanade.translation.translator.TextTranslatorLanguage
 import eu.kanade.translation.translator.TextTranslators
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 
-
-/** Translation part of the AI tab. Texts are plain strings for now. */
+/** Translation part of the AI tab. */
 @Composable
 internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
-    val context = LocalContext.current
     val enabled by prefs.translateEnabled.collectAsState()
-    CheckboxItem(label = "Translate pages", pref = prefs.translateEnabled)
+    CheckboxItem(label = stringResource(MR.strings.ai_translate_enabled), pref = prefs.translateEnabled)
     if (!enabled) return
 
     val readable = { name: String -> name.lowercase().replaceFirstChar { it.uppercase() } }
-    
+
     val ocrModeName by prefs.translationOcrMode.collectAsState()
     ChoiceRow(
-        label = "Text recognition (OCR)",
+        label = stringResource(MR.strings.ai_translate_ocr_mode),
         pref = prefs.translationOcrMode,
         options = OcrMode.entries.map { it.name to readable(it.name) },
     )
     if (ocrModeName.equals("HYBRID", ignoreCase = true)) {
         CheckboxItem(
-            label = "Use Paddle for bubble size and position after ML Kit crop",
+            label = stringResource(MR.strings.ai_translate_hybrid_paddle),
             pref = prefs.translateHybridPaddleBox,
         )
     }
-    LanguageChoiceRow("Language of the page", prefs.translateFrom, ocrModeName)
+    LanguageChoiceRow(stringResource(MR.strings.ai_translate_source_lang), prefs.translateFrom, ocrModeName)
 
-    CheckboxItem(label = "Choose the page language automatically for each manga", pref = prefs.translateAutoLanguage)
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_translate_auto_lang),
+        pref = prefs.translateAutoLanguage,
+    )
     val autoLanguage by prefs.translateAutoLanguage.collectAsState()
     if (autoLanguage) {
-        CheckboxItem(label = "Read it from the title tags, like (Japanese)", pref = prefs.translateAutoFromTitle)
-        CheckboxItem(label = "Use the language of the source", pref = prefs.translateAutoFromSource)
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_translate_auto_from_title),
+            pref = prefs.translateAutoFromTitle,
+        )
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_translate_auto_from_source),
+            pref = prefs.translateAutoFromSource,
+        )
     }
-    CheckboxItem(label = "Check each page's language after reading it (ML Kit)", pref = prefs.translateConfirmLanguage)
-    
-    CheckboxItem(label = "Remove bubbles that contain certain words", pref = prefs.translateFilterWordsEnabled)
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_translate_confirm_lang),
+        pref = prefs.translateConfirmLanguage,
+    )
+
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_translate_filter_words_enabled),
+        pref = prefs.translateFilterWordsEnabled,
+    )
     val filterWords by prefs.translateFilterWordsEnabled.collectAsState()
     if (filterWords) {
-        TextSetting("Words, separated by commas", prefs.translateFilterWords)
+        TextSetting(stringResource(MR.strings.ai_translate_filter_words), prefs.translateFilterWords)
     }
-    CheckboxItem(label = "Remove Latin bubbles with few different letters", pref = prefs.translateLatinFilterEnabled)
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_translate_latin_filter_enabled),
+        pref = prefs.translateLatinFilterEnabled,
+    )
     val latinFilter by prefs.translateLatinFilterEnabled.collectAsState()
     if (latinFilter) {
-        TSlider("Fewest different letters to keep a bubble", prefs.translateLatinMinLetters, 1..6) { "$it" }
-        CheckboxItem(label = "Keep common short English words (I, is, or, the, you...)", pref = prefs.translateLatinKeepCommon)
-        TextSetting("Words to keep, separated by commas", prefs.translateLatinKeepWords)
+        TSlider(stringResource(MR.strings.ai_translate_latin_min_letters), prefs.translateLatinMinLetters, 1..6) { "$it" }
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_translate_latin_keep_common),
+            pref = prefs.translateLatinKeepCommon,
+        )
+        TextSetting(stringResource(MR.strings.ai_translate_latin_keep_words), prefs.translateLatinKeepWords)
     }
-    CheckboxItem(label = "Do not translate when the page is already in the target language", pref = prefs.translateSkipSameLanguage)
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_translate_skip_same_lang),
+        pref = prefs.translateSkipSameLanguage,
+    )
     val skipSame by prefs.translateSkipSameLanguage.collectAsState()
     val mangaId = MangaTranslationContext.mangaId
     if (skipSame && inReader && mangaId >= 0) {
         val forcePref = remember(mangaId) { prefs.forceTranslate(mangaId) }
         val forced by forcePref.collectAsState()
         TextButton(onClick = { forcePref.set(!forced) }, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text(if (forced) "Stop translating this manga when the language is the same" else "Translate this manga anyway")
+            Text(
+                stringResource(
+                    if (forced) {
+                        MR.strings.ai_translate_force_manga_stop
+                    } else {
+                        MR.strings.ai_translate_force_manga_start
+                    },
+                ),
+            )
         }
     }
 
     ChoiceRow(
-        label = "Translate to",
+        label = stringResource(MR.strings.ai_translate_to),
         pref = prefs.translateTo,
         options = TextTranslatorLanguage.entries.map { it.name to readable(it.name) },
     )
     ChoiceRow(
-        label = "Translation engine",
+        label = stringResource(MR.strings.ai_translate_engine),
         pref = prefs.translationEngine,
         options = TextTranslators.entries.map { it.name to it.label },
     )
     ChoiceRow(
-        label = "Font",
+        label = stringResource(MR.strings.ai_translate_font),
         pref = prefs.translationFont,
         options = TranslationFont.entries.map { it.name to it.label },
     )
@@ -112,21 +142,21 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
     val engineName by prefs.translationEngine.collectAsState()
     val engine = TextTranslators.fromName(engineName)
     if (engine == TextTranslators.GEMINI || engine == TextTranslators.OPENROUTER) {
-        TextSetting("Model name", prefs.translationModel)
-        TextSetting("API key", prefs.translationApiKey, secret = true)
-        TextSetting("Temperature", prefs.translationTemperature)
-        TextSetting("Max output tokens", prefs.translationMaxTokens)
+        TextSetting(stringResource(MR.strings.ai_translate_model_name), prefs.translationModel)
+        TextSetting(stringResource(MR.strings.ai_translate_api_key), prefs.translationApiKey, secret = true)
+        TextSetting(stringResource(MR.strings.ai_translate_temperature), prefs.translationTemperature)
+        TextSetting(stringResource(MR.strings.ai_translate_max_tokens), prefs.translationMaxTokens)
     }
     if (engine == TextTranslators.LIBRETRANSLATE || engine == TextTranslators.LMSTUDIO) {
-        TextSetting("Server address", prefs.translationServerUrl)
+        TextSetting(stringResource(MR.strings.ai_translate_server_url), prefs.translationServerUrl)
     }
 
-    TSlider("Bubble expansion & padding", prefs.translateCollisionPadding, 100..200) { "$it%" }
+    TSlider(stringResource(MR.strings.ai_translate_collision_padding), prefs.translateCollisionPadding, 100..200) { "$it%" }
 
-    TSlider("Pages per request", prefs.translatePagesPerRequest, 1..10) { "$it" }
-    ScaledChars("Max characters per request", prefs.translateMaxChars)
-    TSlider("Wait before sending a partial request", prefs.translateMaxWaitSeconds, 1..30) { "$it s" }
-    TSlider("Pages read ahead for translation", prefs.translatePreloadCount, 0..10) { "$it" }
+    TSlider(stringResource(MR.strings.ai_translate_pages_per_request), prefs.translatePagesPerRequest, 1..10) { "$it" }
+    ScaledChars(stringResource(MR.strings.ai_translate_max_chars), prefs.translateMaxChars)
+    TSlider(stringResource(MR.strings.ai_translate_max_wait), prefs.translateMaxWaitSeconds, 1..30) { "$it s" }
+    TSlider(stringResource(MR.strings.ai_translate_preload), prefs.translatePreloadCount, 0..10) { "$it" }
 
     TranslationTestButton(prefs = prefs)
 
@@ -178,7 +208,7 @@ private fun LanguageChoiceRow(label: String, pref: Preference<String>, ocrModeNa
     }
     if (selected != null && selected !in languages) {
         Text(
-            text = "This OCR engine cannot read ${selected.label}; ML Kit reads it instead.",
+            text = stringResource(MR.strings.ai_translate_ocr_fallback, selected.label),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
@@ -210,7 +240,6 @@ private fun ScaledChars(label: String, pref: Preference<Int>) {
         onChange = { pref.set(it * 100) },
     )
 }
-
 
 @Composable
 private fun TextSetting(label: String, pref: Preference<String>, secret: Boolean = false) {
