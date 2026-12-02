@@ -29,8 +29,10 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsViewModel
 import eu.kanade.translation.MangaTranslationContext
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -64,7 +66,7 @@ internal fun MangaScope(base: ReaderPreferences): AiPrefs {
 
     if (ownPref != null) {
         CheckboxItem(
-            label = "Use separate settings for this manga",
+            label = stringResource(MR.strings.ai_manga_override),
             checked = ownOn,
             onClick = {
                 // Its own settings start as a copy of the general ones.
@@ -107,28 +109,30 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         scope.launch {
             runInstall(context, { status = it }) {
                 ColorizerModelInstaller.downloadModel(context, ModelKind.COLORIZER, url) { progress ->
-                    status = "Downloading ${(progress * 100).toInt()}%"
+                    status = context.getString(MR.strings.ai_downloading_progress.resourceId, (progress * 100).toInt())
                 }
             }
             refresh()
         }
     }
 
-    CheckboxItem(label = "Colorize pages (Manga Light V6)", pref = prefs.colorizeEnabled)
+    CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     if (enabled) {
-        IntSlider("Color intensity", prefs.colorizeIntensity, 0..120) { "$it%" }
+        IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
-        CheckboxItem(label = "Boost color saturation of processed pages", pref = prefs.colorizeSaturationEnabled)
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_colorize_saturation_enabled),
+            pref = prefs.colorizeSaturationEnabled,
+        )
         if (saturationOn) {
-            IntSlider("Saturation", prefs.colorizeSaturation, 100..200) { "$it%" }
+            IntSlider(stringResource(MR.strings.ai_colorize_saturation), prefs.colorizeSaturation, 100..200) { "$it%" }
         }
     }
-    
-    // خيار تفعيل دليلي الـ SAM مباشرة من الملف المضمن في مجلد الـ Assets
-    CheckboxItem(label = "Use the SAM features guide", pref = prefs.colorizeUseSam)
+
+    CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
 
     ModelRow(
-        title = "Colorizer model",
+        title = stringResource(MR.strings.ai_colorizer_model),
         installed = colorizerInstalled,
         status = status,
         onDownload = { download() },
@@ -136,10 +140,10 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
             importLauncher.launch(arrayOf("*/*"))
         },
     )
-    UrlField("Colorizer model link", prefs.colorizeModelUrl)
+    UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
 
-    IntSlider("Colorize: largest page", prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
-    IntSlider("Pages colorized ahead", prefs.colorizePreloadCount, 0..10) { "$it" }
+    IntSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
+    IntSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10) { "$it" }
 }
 
 @Composable
@@ -147,38 +151,41 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
     val normalize by prefs.upscaleNormalizeEnabled.collectAsState()
     val finalPass by prefs.upscaleFinalPassEnabled.collectAsState()
 
-    CheckboxItem(label = "Upscale pages", pref = prefs.upscaleEnabled)
+    CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
     Text(
-        text = "Steps run in this order: 1 shrink, 2 clean, 3 upscale, 4 final pass.",
+        text = stringResource(MR.strings.ai_upscale_pipeline_order),
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
     )
 
-    CheckboxItem(label = "1. Shrink big pages first", pref = prefs.upscaleNormalizeEnabled)
+    CheckboxItem(label = stringResource(MR.strings.ai_upscale_shrink_enabled), pref = prefs.upscaleNormalizeEnabled)
     if (normalize) {
-        IntSlider("Shrink to short side", prefs.upscaleNormalizeShortSide, 600..1600) { "$it px" }
+        IntSlider(stringResource(MR.strings.ai_upscale_shrink_side), prefs.upscaleNormalizeShortSide, 600..1600) { "$it px" }
     }
 
     UpscalerModelsSection(prefs) // steps 2 and 3
 
-    CheckboxItem(label = "4. Final pass with Anime4K ACNet", pref = prefs.upscaleFinalPassEnabled)
+    CheckboxItem(label = stringResource(MR.strings.ai_upscale_final_pass), pref = prefs.upscaleFinalPassEnabled)
     if (finalPass) {
-        CheckboxItem(label = "Keep the page size after the final pass", pref = prefs.upscaleFinalPassKeepSize)
-        IntSlider("Final pass: largest page", prefs.upscaleFinalPassMaxMegapixels, 1..12) { "$it MP" }
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_upscale_final_keep_size),
+            pref = prefs.upscaleFinalPassKeepSize,
+        )
+        IntSlider(stringResource(MR.strings.ai_upscale_final_max_mp), prefs.upscaleFinalPassMaxMegapixels, 1..12) { "$it MP" }
     }
 
-    IntSlider("Upscale: largest page", prefs.upscaleMaxMegapixels, 1..12) { "$it MP" }
-    IntSlider("Upscale: largest result", prefs.upscaleMaxOutputMegapixels, 2..40) { "$it MP" }
-    IntSlider("Pages upscaled ahead", prefs.upscalePreloadCount, 0..10) { "$it" }
+    IntSlider(stringResource(MR.strings.ai_upscale_max_mp), prefs.upscaleMaxMegapixels, 1..12) { "$it MP" }
+    IntSlider(stringResource(MR.strings.ai_upscale_max_output_mp), prefs.upscaleMaxOutputMegapixels, 2..40) { "$it MP" }
+    IntSlider(stringResource(MR.strings.ai_upscale_preload), prefs.upscalePreloadCount, 0..10) { "$it" }
 }
 
 /** Settings of the phone, not of a manga: memory, cache, threads and hardware. Shown in the app settings. */
 @Composable
 internal fun PerformanceSettings(prefs: AiPrefs) {
     AccelerationSection(prefs)
-    ScaledSlider("Memory allowed per page (estimate)", prefs.aiMemoryBudgetMb, 128, 2..48)
-    ScaledSlider("Processed pages cache", prefs.aiCacheSizeMb, 256, 1..32)
-    IntSlider("Pages downloaded ahead", prefs.pagePreloadCount, 1..16) { "$it" }
+    ScaledSlider(stringResource(MR.strings.ai_memory_budget), prefs.aiMemoryBudgetMb, 128, 2..48)
+    ScaledSlider(stringResource(MR.strings.ai_cache_size), prefs.aiCacheSizeMb, 256, 1..32)
+    IntSlider(stringResource(MR.strings.ai_page_preload), prefs.pagePreloadCount, 1..16) { "$it" }
 }
 
 // endregion
@@ -233,14 +240,14 @@ private fun ModelRow(
 ) {
     val state = when {
         status.isNotEmpty() -> status
-        installed -> "Installed"
-        else -> "Not installed"
+        installed -> stringResource(MR.strings.ai_model_installed)
+        else -> stringResource(MR.strings.ai_model_not_installed)
     }
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(text = "$title: $state", style = MaterialTheme.typography.bodyMedium)
         Row {
-            TextButton(onClick = onDownload) { Text("Download") }
-            TextButton(onClick = onImport) { Text("Import file") }
+            TextButton(onClick = onDownload) { Text(stringResource(MR.strings.ai_model_download)) }
+            TextButton(onClick = onImport) { Text(stringResource(MR.strings.ai_model_import)) }
         }
     }
 }
@@ -250,14 +257,22 @@ private suspend fun runInstall(
     onStatus: (String) -> Unit,
     block: suspend () -> Unit,
 ) {
-    onStatus("Installing...")
+    onStatus(context.getString(MR.strings.ai_model_installing.resourceId))
     try {
         block()
-        Toast.makeText(context, "Model installed", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            context,
+            context.getString(MR.strings.ai_model_install_success.resourceId),
+            Toast.LENGTH_SHORT,
+        ).show()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        Toast.makeText(context, e.message ?: "Installation failed", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            context,
+            e.message ?: context.getString(MR.strings.ai_model_install_failed.resourceId),
+            Toast.LENGTH_LONG,
+        ).show()
     } finally {
         onStatus("")
     }
