@@ -45,7 +45,7 @@ import tachiyomi.core.common.util.system.logcat
 /**
  * Pipeline order:
  * 1. OCR & Translate (parallel, does not block colorization) -> 2. Colorize ->
- * 3. Upscale/shrink/ACNet final pass (after colorization) -> 4. Draw translated text.
+ * 3. Upscale/shrink/ACNet final pass (after colorization) -> 4. Colorize overlay filter -> 5. Draw translated text.
  */
 object PageColorizer {
 
@@ -440,6 +440,7 @@ object PageColorizer {
                 // 2. Colorize first.
                 var coloredBytes: ByteArray? = null
                 var coloredBitmap: Bitmap? = null
+                var didColorize = false
                 if (doColor) {
                     val srcBmp = ensureWorkingBitmap("2b.decodeSource(hash=$imageHash)")
                     if (srcBmp != null) {
@@ -449,12 +450,14 @@ object PageColorizer {
                         if (colorResult != null) {
                             coloredBitmap = colorResult.bitmap
                             coloredBytes = colorResult.encodedBytes
+                            didColorize = true
                         }
                     }
                 }
 
-                // 3. Upscale/shrink/ACNet after colorization (last step before drawing translation/output).
+                // 3. Upscale/shrink/ACNet after colorization, followed by the colorize overlay filter.
                 var finalUpscaledBitmap: Bitmap? = null
+                var filteredBitmap: Bitmap? = null
                 try {
                     val baseForUpscale: Bitmap? = coloredBitmap
                         ?: currentBitmap
@@ -487,7 +490,27 @@ object PageColorizer {
                         }
                     }
 
-                    val activeBitmap = finalUpscaledBitmap ?: coloredBitmap ?: currentBitmap
+                    val preFilterBitmap: Bitmap? = finalUpscaledBitmap ?: coloredBitmap ?: currentBitmap
+                    if (didColorize && preFilterBitmap != null && !preFilterBitmap.isRecycled) {
+                        val applied = logStep("3f.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
+                            applyColorizeDefaultOverlayFilter(preFilterBitmap)
+                        }
+                        if (applied !== preFilterBitmap && !applied.isRecycled) {
+                            if (preFilterBitmap === finalUpscaledBitmap) {
+                                finalUpscaledBitmap = null
+                            } else if (preFilterBitmap === coloredBitmap) {
+                                coloredBitmap = null
+                            } else if (preFilterBitmap === currentBitmap && ownsCurrentBitmap) {
+                                currentBitmap = null
+                                ownsCurrentBitmap = false
+                            }
+                            if (!preFilterBitmap.isRecycled) preFilterBitmap.recycle()
+                            filteredBitmap = applied
+                        }
+                    }
+
+                    val activeBitmap = filteredBitmap ?: finalUpscaledBitmap ?: coloredBitmap ?: currentBitmap
+                    val hasPostFilter = filteredBitmap != null
                     if (translationConfig == null || translationDeferred == null) {
                         if (display && activeBitmap != null && !activeBitmap.isRecycled) {
                             retainedBitmapForCaller = activeBitmap
@@ -497,17 +520,16 @@ object PageColorizer {
                             )
                         }
                         val src = when {
-                            finalUpscaledBitmap != null && !finalUpscaledBitmap.isRecycled ->
-                                Buffer().write(encode(finalUpscaledBitmap, finalUpscaledBitmap.hasAlpha(), "upscaled_no_tx"))
-                            coloredBytes != null && finalUpscaledBitmap == null -> Buffer().write(coloredBytes)
                             activeBitmap != null && !activeBitmap.isRecycled ->
-                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "direct_no_tx"))
+                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "post_filter_no_tx"))
+                            coloredBytes != null && !hasPostFilter && finalUpscaledBitmap == null ->
+                                Buffer().write(coloredBytes)
                             else -> null
                         }
                         return@coroutineScope RunOutcome(src?.let { DisplayResult.Source(it) })
                     }
 
-                    // 4. Apply translation after colorization and upscaling (awaits only if translation is still running).
+                    // 4. Apply translation after colorization, upscaling, and overlay filter.
                     val translatedPage = logStep("4.awaitTranslation(hash=$imageHash)") {
                         translationDeferred.await()
                     }
@@ -520,18 +542,17 @@ object PageColorizer {
                             )
                         }
                         val src = when {
-                            finalUpscaledBitmap != null && !finalUpscaledBitmap.isRecycled ->
-                                Buffer().write(encode(finalUpscaledBitmap, finalUpscaledBitmap.hasAlpha(), "upscaled_tx_null"))
-                            coloredBytes != null && finalUpscaledBitmap == null -> Buffer().write(coloredBytes)
                             activeBitmap != null && !activeBitmap.isRecycled ->
-                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_null"))
+                                Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "post_filter_tx_null"))
+                            coloredBytes != null && !hasPostFilter && finalUpscaledBitmap == null ->
+                                Buffer().write(coloredBytes)
                             else -> Buffer().write(bytes)
                         }
                         return@coroutineScope RunOutcome(DisplayResult.Source(src))
                     }
 
-                    val fallbackForTranslate = if (finalUpscaledBitmap != null && !finalUpscaledBitmap.isRecycled) {
-                        encode(finalUpscaledBitmap, finalUpscaledBitmap.hasAlpha(), "pre_translate")
+                    val fallbackForTranslate = if (activeBitmap != null && !activeBitmap.isRecycled) {
+                        encode(activeBitmap, activeBitmap.hasAlpha(), "pre_translate")
                     } else {
                         coloredBytes ?: bytes
                     }
@@ -560,15 +581,17 @@ object PageColorizer {
                         )
                     }
                     val fallbackSrc = when {
-                        finalUpscaledBitmap != null && !finalUpscaledBitmap.isRecycled ->
-                            Buffer().write(encode(finalUpscaledBitmap, finalUpscaledBitmap.hasAlpha(), "upscaled_tx_fallback"))
-                        coloredBytes != null && finalUpscaledBitmap == null -> Buffer().write(coloredBytes)
                         activeBitmap != null && !activeBitmap.isRecycled ->
-                            Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_fallback"))
+                            Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "post_filter_tx_fallback"))
+                        coloredBytes != null && !hasPostFilter && finalUpscaledBitmap == null ->
+                            Buffer().write(coloredBytes)
                         else -> Buffer().write(bytes)
                     }
                     return@coroutineScope RunOutcome(DisplayResult.Source(fallbackSrc))
                 } finally {
+                    if (filteredBitmap != null && filteredBitmap !== retainedBitmapForCaller && !filteredBitmap.isRecycled) {
+                        filteredBitmap.recycle()
+                    }
                     if (finalUpscaledBitmap != null && finalUpscaledBitmap !== retainedBitmapForCaller && !finalUpscaledBitmap.isRecycled) {
                         finalUpscaledBitmap.recycle()
                     }
@@ -663,7 +686,7 @@ object PageColorizer {
 
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
-    /** Step 2: Colorize (and apply saturation + default colorize overlay filter) without waiting for translation. */
+    /** Step 2: Colorize (and apply saturation) without waiting for translation or applying post-upscale overlay filter. */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
         sourceBitmap: Bitmap,
@@ -722,12 +745,6 @@ object PageColorizer {
                         if (saturated !== page && !page.isRecycled) page.recycle()
                         page = saturated
                     }
-
-                    val filtered = logStep("2i2.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
-                        applyColorizeDefaultOverlayFilter(page)
-                    }
-                    if (filtered !== page && !page.isRecycled) page.recycle()
-                    page = filtered
 
                     page
                 }
@@ -1028,7 +1045,7 @@ object PageColorizer {
         sam: Boolean,
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
-        val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
+        val overlayStamp = if (intensity < 0f) "" else "_ov${DEFAULT_COLORIZE_FILTER_ALPHA}_post"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
         return "${imageHash}_c${color}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
