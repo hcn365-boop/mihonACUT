@@ -602,16 +602,17 @@ object PageColorizer {
         wantFinal: Boolean,
     ): Bitmap? {
         if (source.isRecycled) return null
-        val pixels = source.width.toLong() * source.height
         val working = if (shrinkSide > 0 && minOf(source.width, source.height) > shrinkSide) {
             logStep("3b.shrink(hash=$imageHash, side=$shrinkSide)") { PageResizer.shrink(source, shrinkSide) }
         } else {
             source
         }
+        val pixels = working.width.toLong() * working.height
         var current: Bitmap = working
         try {
-            val upscale = doUpscale && !source.hasAlpha()
-            val finalPass = wantFinal && acnetReady(context) && !source.hasAlpha()
+            val hasAlphaChannel = hasTransparentPixels(source)
+            val upscale = doUpscale && !hasAlphaChannel
+            val finalPass = wantFinal && acnetReady(context) && !hasAlphaChannel
             if (!upscale && !finalPass) {
                 return if (working !== source) working else null
             }
