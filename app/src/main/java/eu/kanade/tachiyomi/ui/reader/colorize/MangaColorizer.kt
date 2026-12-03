@@ -81,7 +81,7 @@ class MangaColorizer(
             block()
         } finally {
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
-            logcat(LogPriority.DEBUG) { "[Perf] MangaColorizer.$name took ${elapsedMs}ms" }
+            logcat(LogPriority.DEBUG) { "[Perf] MangaColorizer.$name took${elapsedMs}ms" }
         }
     }
 
@@ -161,7 +161,7 @@ class MangaColorizer(
     ): Bitmap {
         require(intensity in 0f..1.2f) { "intensity must be within 0..1.2" }
         require(chroma.width > 0 && chroma.height > 0 && chroma.rgb.size == chroma.width * chroma.height * 3) {
-            "Invalid chroma dimensions ${chroma.width}x${chroma.height} for buffer size ${chroma.rgb.size}"
+            "Invalid chroma dimensions ${chroma.width}x${chroma.height} for buffer size${chroma.rgb.size}"
         }
         return measureStep("renderFromRgba(${width}x${height}, chroma=${chroma.width}x${chroma.height}, intensity=$intensity)") {
             val fullSize = Size(width.toDouble(), height.toDouble())
@@ -203,9 +203,15 @@ class MangaColorizer(
             Core.max(satColor, ZERO_SCALAR_3, satColor)
             Core.min(satColor, ONE_SCALAR_3, satColor)
 
+            // Subtle digital smoothing on bounded satColor [0..1] to reduce crayon grain without color cast.
+            val refinedSatColor = softenDigitalChroma(m, satColor)
+            if (refinedSatColor !== satColor) {
+                m.free(satColor)
+            }
+
             // Normalize to luminance 1 so only the hue/saturation remains.
             val satY = m.mat()
-            luma(m, satColor, satY)
+            luma(m, refinedSatColor, satY)
             Core.max(satY, Y_EPS_SCALAR_1, satY)
 
             val satY3 = m.mat()
@@ -213,15 +219,9 @@ class MangaColorizer(
             m.free(satY)
 
             val hue = rgb // Reuse `rgb` Mat for normalized hue.
-            Core.divide(satColor, satY3, hue)
-            m.free(satColor)
+            Core.divide(refinedSatColor, satY3, hue)
+            m.free(refinedSatColor)
             m.free(satY3)
-
-            // Smooth crayon/grain color artifacts at full page resolution while preserving text/line luminance protection.
-            val refinedHue = refineDigitalHue(m, hue)
-            if (refinedHue !== hue) {
-                m.free(hue)
-            }
 
             // 2. Model lighting (upscaled from model inference resolution).
             val light = fullY // Reuse `fullY` Mat for model lighting.
@@ -279,8 +279,8 @@ class MangaColorizer(
             m.free(finalY)
 
             val result = m.mat()
-            Core.multiply(refinedHue, finalY3, result)
-            m.free(refinedHue)
+            Core.multiply(hue, finalY3, result)
+            m.free(hue)
             m.free(finalY3)
             Core.max(result, ZERO_SCALAR_3, result)
             Core.min(result, ONE_SCALAR_3, result)
@@ -305,21 +305,27 @@ class MangaColorizer(
     }
 
     /**
-     * Smooths low-frequency color grain on full-res normalized [hue] (CV_32FC3 in [0..1])
-     * without touching [finalY3] luminance/text protection.
+     * Gently blends a small box blur into bounded [satColor] ([0..1]) so color grain looks
+     * slightly smoother without introducing channel-ratio color casts or affecting text/lines.
      */
-    private fun refineDigitalHue(m: Mats, hue: Mat): Mat {
-        val smoothed = m.mat()
-        Imgproc.bilateralFilter(
-            hue,
-            smoothed,
-            DIGITAL_HUE_DIAMETER,
-            DIGITAL_HUE_SIGMA_COLOR,
-            DIGITAL_HUE_SIGMA_SPACE,
+    private fun softenDigitalChroma(m: Mats, satColor: Mat): Mat {
+        val blurred = m.mat()
+        Imgproc.blur(satColor, blurred, DIGITAL_CHROMA_BLUR_SIZE)
+
+        val blended = m.mat()
+        Core.addWeighted(
+            satColor,
+            1.0 - DIGITAL_CHROMA_BLEND,
+            blurred,
+            DIGITAL_CHROMA_BLEND,
+            0.0,
+            blended,
         )
-        Core.max(smoothed, ZERO_SCALAR_3, smoothed)
-        Core.min(smoothed, ONE_SCALAR_3, smoothed)
-        return smoothed
+        m.free(blurred)
+
+        Core.max(blended, ZERO_SCALAR_3, blended)
+        Core.min(blended, ONE_SCALAR_3, blended)
+        return blended
     }
 
     override fun close() {
@@ -345,7 +351,7 @@ class MangaColorizer(
                 val expected = longArrayOf(1, 3, inferH.toLong(), inferW.toLong())
                 if (!output.info.shape.contentEquals(expected)) {
                     logcat(LogPriority.ERROR) {
-                        "MangaColorizer: unexpected output shape (got ${output.info.shape.joinToString()}, expected ${expected.joinToString()})"
+                        "MangaColorizer: unexpected output shape (got ${output.info.shape.joinToString()}, expected${expected.joinToString()})"
                     }
                 }
                 require(output.info.shape.contentEquals(expected)) {
@@ -457,9 +463,8 @@ class MangaColorizer(
         private const val LIGHT_FLOOR = 0.1
         private const val Y_EPS = 1e-3
 
-        private const val DIGITAL_HUE_DIAMETER = 7
-        private const val DIGITAL_HUE_SIGMA_COLOR = 0.10
-        private const val DIGITAL_HUE_SIGMA_SPACE = 8.0
+        private const val DIGITAL_CHROMA_BLEND = 0.30
+        val DIGITAL_CHROMA_BLUR_SIZE = Size(3.0, 3.0)
 
         val BLUR_KERNEL_SIZE = Size(2.0 * LIGHT_RADIUS + 1.0, 2.0 * LIGHT_RADIUS + 1.0)
         val ZERO_SCALAR_1 = Scalar(0.0)
