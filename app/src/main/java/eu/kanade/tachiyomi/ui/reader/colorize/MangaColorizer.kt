@@ -217,6 +217,12 @@ class MangaColorizer(
             m.free(satColor)
             m.free(satY3)
 
+            // Smooth crayon/grain color artifacts at full page resolution while preserving text/line luminance protection.
+            val refinedHue = refineDigitalHue(m, hue)
+            if (refinedHue !== hue) {
+                m.free(hue)
+            }
+
             // 2. Model lighting (upscaled from model inference resolution).
             val light = fullY // Reuse `fullY` Mat for model lighting.
             Core.max(light, LIGHT_FLOOR_SCALAR_1, light)
@@ -273,8 +279,8 @@ class MangaColorizer(
             m.free(finalY)
 
             val result = m.mat()
-            Core.multiply(hue, finalY3, result)
-            m.free(hue)
+            Core.multiply(refinedHue, finalY3, result)
+            m.free(refinedHue)
             m.free(finalY3)
             Core.max(result, ZERO_SCALAR_3, result)
             Core.min(result, ONE_SCALAR_3, result)
@@ -296,6 +302,24 @@ class MangaColorizer(
             Utils.matToBitmap(out, bitmap)
             bitmap
         }
+    }
+
+    /**
+     * Smooths low-frequency color grain on full-res normalized [hue] (CV_32FC3 in [0..1])
+     * without touching [finalY3] luminance/text protection.
+     */
+    private fun refineDigitalHue(m: Mats, hue: Mat): Mat {
+        val smoothed = m.mat()
+        Imgproc.bilateralFilter(
+            hue,
+            smoothed,
+            DIGITAL_HUE_DIAMETER,
+            DIGITAL_HUE_SIGMA_COLOR,
+            DIGITAL_HUE_SIGMA_SPACE,
+        )
+        Core.max(smoothed, ZERO_SCALAR_3, smoothed)
+        Core.min(smoothed, ONE_SCALAR_3, smoothed)
+        return smoothed
     }
 
     override fun close() {
@@ -432,6 +456,10 @@ class MangaColorizer(
         private const val LIGHT_RADIUS = 16
         private const val LIGHT_FLOOR = 0.1
         private const val Y_EPS = 1e-3
+
+        private const val DIGITAL_HUE_DIAMETER = 7
+        private const val DIGITAL_HUE_SIGMA_COLOR = 0.10
+        private const val DIGITAL_HUE_SIGMA_SPACE = 8.0
 
         val BLUR_KERNEL_SIZE = Size(2.0 * LIGHT_RADIUS + 1.0, 2.0 * LIGHT_RADIUS + 1.0)
         val ZERO_SCALAR_1 = Scalar(0.0)
