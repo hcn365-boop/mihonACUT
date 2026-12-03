@@ -174,30 +174,24 @@ class MangaColorizer(
             val guideY = m.mat()
             luma(m, rgb, guideY)
 
-            // Model color at dynamic model resolution (rows = height, cols = width).
+            // Model color and luminance at dynamic model resolution (rows = height, cols = width).
             val modelRgb = m.mat(chroma.height, chroma.width, CvType.CV_32FC3)
             modelRgb.put(0, 0, chroma.rgb)
-
-            // 1) Model lighting: unchanged (model luma upscaled bilinear to page size).
             val modelY = m.mat()
             luma(m, modelRgb, modelY)
+
+            // Upscale model color and luminance directly to page size.
+            val fullRgb = m.mat()
+            Imgproc.resize(modelRgb, fullRgb, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
+            m.free(modelRgb)
+
             val fullY = m.mat()
             Imgproc.resize(modelY, fullY, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
             m.free(modelY)
 
-            // 2) Model color only: edge-aware refinement guided by the original page luminance,
-            //    so color stops at line art instead of bleeding (crayon look).
-            val fullRgb = refineChromaToFull(m, modelRgb, guideY, fullSize)
-            m.free(modelRgb)
-
-            // 3) Luma of the refined color, used only for the saturation step below.
-            val colorY = m.mat()
-            luma(m, fullRgb, colorY)
-
             // Saturation: scale chroma around upscaled model luminance, before normalizing.
             val colorY3 = m.mat()
-            Core.merge(listOf(colorY, colorY, colorY), colorY3)
-            m.free(colorY)
+            Core.merge(listOf(fullY, fullY, fullY), colorY3)
 
             val satColor = m.mat()
             Core.subtract(fullRgb, colorY3, satColor)
@@ -353,159 +347,6 @@ class MangaColorizer(
         m.free(kernel)
     }
 
-    /**
-     * Fast guided filter (He et al.) on a single channel.
-     * guide: original page luminance (CV_32FC1, page size). src: channel to smooth (CV_32FC1, page size).
-     * radius in page pixels, eps: smaller = sticks harder to edges, sub: downscale factor for the heavy math.
-     */
-    private fun guidedFilterFast(
-        m: Mats,
-        guide: Mat,
-        src: Mat,
-        radius: Int,
-        eps: Double,
-        sub: Int,
-    ): Mat {
-        val fullSize = Size(guide.cols().toDouble(), guide.rows().toDouble())
-        val smallSize = Size(
-            (guide.cols() / sub).coerceAtLeast(1).toDouble(),
-            (guide.rows() / sub).coerceAtLeast(1).toDouble(),
-        )
-        val kSide = (2 * (radius / sub).coerceAtLeast(1) + 1).toDouble()
-        val k = Size(kSide, kSide)
-
-        val i = m.mat()
-        val p = m.mat()
-        Imgproc.resize(guide, i, smallSize, 0.0, 0.0, Imgproc.INTER_AREA)
-        Imgproc.resize(src, p, smallSize, 0.0, 0.0, Imgproc.INTER_AREA)
-
-        val meanI = m.mat()
-        val meanP = m.mat()
-        val corrI = m.mat()
-        val corrIp = m.mat()
-        val tmp = m.mat()
-
-        Imgproc.boxFilter(i, meanI, -1, k)
-        Imgproc.boxFilter(p, meanP, -1, k)
-        Core.multiply(i, i, tmp)
-        Imgproc.boxFilter(tmp, corrI, -1, k)
-        Core.multiply(i, p, tmp)
-        Imgproc.boxFilter(tmp, corrIp, -1, k)
-        m.free(i)
-        m.free(p)
-
-        // varI = corrI - meanI^2 ; covIp = corrIp - meanI * meanP
-        val varI = m.mat()
-        Core.multiply(meanI, meanI, tmp)
-        Core.subtract(corrI, tmp, varI)
-        val covIp = m.mat()
-        Core.multiply(meanI, meanP, tmp)
-        Core.subtract(corrIp, tmp, covIp)
-        m.free(corrI)
-        m.free(corrIp)
-
-        // a = covIp / (varI + eps) ; b = meanP - a * meanI
-        Core.add(varI, Scalar(eps), varI)
-        val a = m.mat()
-        Core.divide(covIp, varI, a)
-        m.free(varI)
-        m.free(covIp)
-        val b = m.mat()
-        Core.multiply(a, meanI, tmp)
-        Core.subtract(meanP, tmp, b)
-        m.free(meanI)
-        m.free(meanP)
-        m.free(tmp)
-
-        val meanA = m.mat()
-        val meanB = m.mat()
-        Imgproc.boxFilter(a, meanA, -1, k)
-        Imgproc.boxFilter(b, meanB, -1, k)
-        m.free(a)
-        m.free(b)
-
-        val aFull = m.mat()
-        val bFull = m.mat()
-        Imgproc.resize(meanA, aFull, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-        Imgproc.resize(meanB, bFull, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-        m.free(meanA)
-        m.free(meanB)
-
-        // out = aFull * guide + bFull
-        val out = m.mat()
-        Core.multiply(aFull, guide, out)
-        Core.add(out, bFull, out)
-        m.free(aFull)
-        m.free(bFull)
-        return out
-    }
-
-    /**
-     * Takes low-res model colors and returns RGB (CV_32FC3, 0..1) at page size:
-     *  - Lab L: smooth bilinear upscale (only used to build the color, lighting is handled separately).
-     *  - Lab a,b: small median to remove blotches, then upscale + guided filter driven by the
-     *    original page luminance so color stops at line art.
-     * refineStrength: 1 = full refinement, 0 = plain cubic upscale (old behavior).
-     */
-    private fun refineChromaToFull(
-        m: Mats,
-        modelRgb: Mat,
-        guideY: Mat,
-        fullSize: Size,
-        chromaGain: Float = 1.0f,
-        refineStrength: Float = REFINE_STRENGTH,
-    ): Mat {
-        val lab = m.mat()
-        Imgproc.cvtColor(modelRgb, lab, Imgproc.COLOR_RGB2Lab)
-
-        val ch = ArrayList<Mat>(3)
-        Core.split(lab, ch)
-        m.free(lab)
-
-        // Remove stroke-like blotches at model resolution (ksize 5 is allowed for CV_32F).
-        Imgproc.medianBlur(ch[1], ch[1], 5)
-        Imgproc.medianBlur(ch[2], ch[2], 5)
-
-        val lFull = m.mat()
-        Imgproc.resize(ch[0], lFull, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-
-        val radius = (minOf(fullSize.width, fullSize.height) / 90.0).toInt().coerceIn(6, 40)
-        val aUp = m.mat()
-        val bUp = m.mat()
-        Imgproc.resize(ch[1], aUp, fullSize, 0.0, 0.0, Imgproc.INTER_CUBIC)
-        Imgproc.resize(ch[2], bUp, fullSize, 0.0, 0.0, Imgproc.INTER_CUBIC)
-        ch.forEach { it.release() }
-
-        val aRef = guidedFilterFast(m, guideY, aUp, radius, GUIDED_EPS, GUIDED_SUB)
-        val bRef = guidedFilterFast(m, guideY, bUp, radius, GUIDED_EPS, GUIDED_SUB)
-        if (refineStrength < 1f) {
-            val w = refineStrength.toDouble()
-            Core.addWeighted(aRef, w, aUp, 1.0 - w, 0.0, aRef)
-            Core.addWeighted(bRef, w, bUp, 1.0 - w, 0.0, bRef)
-        }
-        m.free(aUp)
-        m.free(bUp)
-
-        if (chromaGain != 1f) {
-            val g = Scalar(chromaGain.toDouble())
-            Core.multiply(aRef, g, aRef)
-            Core.multiply(bRef, g, bRef)
-        }
-
-        val merged = m.mat()
-        Core.merge(listOf(lFull, aRef, bRef), merged)
-        m.free(lFull)
-        m.free(aRef)
-        m.free(bRef)
-
-        val rgb = m.mat()
-        Imgproc.cvtColor(merged, rgb, Imgproc.COLOR_Lab2RGB)
-        m.free(merged)
-        Core.max(rgb, ZERO_SCALAR_3, rgb)
-        Core.min(rgb, ONE_SCALAR_3, rgb)
-        return rgb
-    }
-
     internal fun toMat(bitmap: Bitmap, destination: Mat) {
         val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) {
             bitmap
@@ -600,15 +441,6 @@ class MangaColorizer(
         val Y_EPS_SCALAR_1 = Scalar(Y_EPS)
         val ZERO_SCALAR_3 = Scalar(0.0, 0.0, 0.0)
         val ONE_SCALAR_3 = Scalar(1.0, 1.0, 1.0)
-
-        /** 1 = full guided refinement of model colors, 0 = plain cubic upscale (old look). Tune 0.6..1.0. */
-        const val REFINE_STRENGTH = 0.8f
-
-        /** Guided filter edge sensitivity: smaller sticks harder to line art, larger is smoother. */
-        private const val GUIDED_EPS = 1e-3
-
-        /** Downscale factor used for guided filter math (speed). */
-        private const val GUIDED_SUB = 4
 
         /** Below 1.0 softens the original page's detail so it cannot overpower the printed color. */
         const val DETAIL_STRENGTH = 0.99
