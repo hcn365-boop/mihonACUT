@@ -11,9 +11,8 @@ import java.net.URL
 
 /**
  * Models supported by the upscaler pipeline:
+ * - Bundled or local ONNX models such as 2x_AnimeJaNai_Strong_V1_SuperUltraCompact.
  * - Anime4K ONNX models (github.com/kato-megumi/anime4kOnnx), which use the user's configured base URL.
- * - External ONNX models with a dedicated release URL (such as StarSample V2.0 Lite NS), which always
- *   download from their own URL regardless of the Anime4K settings URL.
  */
 object Anime4kModels {
 
@@ -22,28 +21,21 @@ object Anime4kModels {
         val label: String,
         val scale: Int,
         val fixedBaseUrl: String? = null,
+        val bundledInAssets: Boolean = false,
     )
 
     const val DEFAULT_ANIME4K_BASE_URL =
         "https://github.com/kato-megumi/anime4kOnnx/releases/latest/download"
 
-    const val STARSAMPLE_V2_LITE_NS_BASE_URL =
-        "https://github.com/Derpiesaurus/models/releases/download/v2.0_Lite_NS"
+    private val DEPRECATED_MODEL_FILES = listOf(
+        "1x_StarSample_V2.0_Lite_NS-fp16-opset17.onnx",
+        "1x_StarSample_V2.0_Lite_NS-fp16-opset17.part",
+        "1x_StarSample_V2.0_Lite_NS-fp32-opset17.onnx",
+        "1x_StarSample_V2.0_Lite_NS-fp32-opset17.part",
+    )
 
     /** Clean or refine the page (1x scale) without changing its dimensions. */
     val restore = listOf(
-        Entry(
-            name = "1x_StarSample_V2.0_Lite_NS-fp16-opset17",
-            label = "StarSample V2.0 Lite NS FP16 (1x)",
-            scale = 1,
-            fixedBaseUrl = STARSAMPLE_V2_LITE_NS_BASE_URL,
-        ),
-        Entry(
-            name = "1x_StarSample_V2.0_Lite_NS-fp32-opset17",
-            label = "StarSample V2.0 Lite NS FP32 (1x)",
-            scale = 1,
-            fixedBaseUrl = STARSAMPLE_V2_LITE_NS_BASE_URL,
-        ),
         Entry("Restore_S", "Restore S (fastest)", 1),
         Entry("Restore_M", "Restore M", 1),
         Entry("Restore_L", "Restore L", 1),
@@ -55,8 +47,14 @@ object Anime4kModels {
         Entry("Restore_Soft_UL", "Restore Soft UL", 1),
     )
 
-    /** Make the page larger: plain, with denoising, or the GAN models (x2, x3, x4). */
+    /** Make the page larger: plain, with denoising, AnimeJaNai, or the GAN models (x2, x3, x4). */
     val upscale = listOf(
+        Entry(
+            name = "2x_AnimeJaNai_Strong_V1_SuperUltraCompact",
+            label = "AnimeJaNai Strong V1 SuperUltraCompact (2x)",
+            scale = 2,
+            bundledInAssets = true,
+        ),
         Entry("Upscale_L", "Upscale x2 L", 2),
         Entry("Upscale_VL", "Upscale x2 VL", 2),
         Entry("Upscale_UL", "Upscale x2 UL", 2),
@@ -79,11 +77,6 @@ object Anime4kModels {
 
     fun scaleOf(name: String): Int = entryOf(name)?.scale ?: 1
 
-    /**
-     * Resolves the download base URL for [name]:
-     * - If the model has its own [Entry.fixedBaseUrl], always use that URL (ignoring [settingsBaseUrl]).
-     * - Otherwise, use [settingsBaseUrl] (falling back to [DEFAULT_ANIME4K_BASE_URL] if blank).
-     */
     fun resolveBaseUrl(name: String, settingsBaseUrl: String = DEFAULT_ANIME4K_BASE_URL): String {
         val dedicated = entryOf(name)?.fixedBaseUrl
         if (!dedicated.isNullOrBlank()) return dedicated.trim().trimEnd('/')
@@ -91,14 +84,53 @@ object Anime4kModels {
         return chosen.ifEmpty { DEFAULT_ANIME4K_BASE_URL }
     }
 
-    fun file(context: Context, name: String): File =
-        File(File(context.filesDir, "colorizer/anime4k"), "$name.onnx")
+    fun modelsDir(context: Context): File = File(context.filesDir, "colorizer/anime4k")
+
+    fun cleanupDeprecatedModels(context: Context) {
+        val dir = modelsDir(context)
+        if (!dir.isDirectory) return
+        for (fileName in DEPRECATED_MODEL_FILES) {
+            runCatching {
+                val f = File(dir, fileName)
+                if (f.exists()) f.delete()
+            }
+        }
+    }
+
+    fun file(context: Context, name: String): File {
+        cleanupDeprecatedModels(context)
+        val target = File(modelsDir(context), "$name.onnx")
+        if (target.length() == 0L && entryOf(name)?.bundledInAssets == true) {
+            extractBundledAssetIfPresent(context, name, target)
+        }
+        return target
+    }
 
     fun isInstalled(context: Context, name: String): Boolean = file(context, name).length() > 0
 
+    private fun extractBundledAssetIfPresent(context: Context, name: String, target: File) {
+        val assetPath = "anime4k/$name.onnx"
+        val temp = File(target.parentFile, "$name.asset.part")
+        try {
+            target.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                temp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+            }
+        } catch (_: Throwable) {
+            // Asset not bundled or unreadable; leave target absent.
+        } finally {
+            temp.delete()
+        }
+    }
+
     /**
-     * Downloads one model and keeps it only if it opens as a usable model.
-     * Throws [IOException] with a readable message on failure.
+     * Downloads one model (or extracts it from bundled assets when configured) and keeps it only if
+     * it opens as a usable model. Throws [IOException] with a readable message on failure.
      */
     suspend fun download(
         context: Context,
@@ -107,7 +139,22 @@ object Anime4kModels {
         onProgress: (Float) -> Unit = {},
     ) {
         withIOContext {
-            val target = file(context, name)
+            cleanupDeprecatedModels(context)
+            val target = File(modelsDir(context), "$name.onnx")
+            if (entryOf(name)?.bundledInAssets == true) {
+                extractBundledAssetIfPresent(context, name, target)
+                if (target.length() > 0L) {
+                    try {
+                        Anime4kStageUpscaler.validate(target)
+                        onProgress(1f)
+                        return@withIOContext
+                    } catch (e: Throwable) {
+                        target.delete()
+                        throw IOException("Bundled model is invalid: ${e.message}", e)
+                    }
+                }
+            }
+
             val temp = File(target.parentFile, "$name.part")
             val resolvedBaseUrl = resolveBaseUrl(name, baseUrl)
             try {
