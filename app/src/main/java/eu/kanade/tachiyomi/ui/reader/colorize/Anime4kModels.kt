@@ -10,16 +10,40 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * The Anime4K ONNX models (github.com/kato-megumi/anime4kOnnx). The letters are the size of the network:
- * S, M, L, VL, UL, UUL from the fastest to the heaviest. Files are small, so they are downloaded one by
- * one when the user picks them.
+ * Models supported by the upscaler pipeline:
+ * - Anime4K ONNX models (github.com/kato-megumi/anime4kOnnx), which use the user's configured base URL.
+ * - External ONNX models with a dedicated release URL (such as StarSample V2.0 Lite NS), which always
+ *   download from their own URL regardless of the Anime4K settings URL.
  */
 object Anime4kModels {
 
-    class Entry(val name: String, val label: String, val scale: Int)
+    class Entry(
+        val name: String,
+        val label: String,
+        val scale: Int,
+        val fixedBaseUrl: String? = null,
+    )
 
-    /** Clean the page without changing its size. "Soft" keeps more of the original texture. */
+    const val DEFAULT_ANIME4K_BASE_URL =
+        "https://github.com/kato-megumi/anime4kOnnx/releases/latest/download"
+
+    const val STARSAMPLE_V2_LITE_NS_BASE_URL =
+        "https://github.com/Derpiesaurus/models/releases/download/v2.0_Lite_NS"
+
+    /** Clean or refine the page (1x scale) without changing its dimensions. */
     val restore = listOf(
+        Entry(
+            name = "1x_StarSample_V2.0_Lite_NS-fp16-opset17",
+            label = "StarSample V2.0 Lite NS FP16 (1x)",
+            scale = 1,
+            fixedBaseUrl = STARSAMPLE_V2_LITE_NS_BASE_URL,
+        ),
+        Entry(
+            name = "1x_StarSample_V2.0_Lite_NS-fp32-opset17",
+            label = "StarSample V2.0 Lite NS FP32 (1x)",
+            scale = 1,
+            fixedBaseUrl = STARSAMPLE_V2_LITE_NS_BASE_URL,
+        ),
         Entry("Restore_S", "Restore S (fastest)", 1),
         Entry("Restore_M", "Restore M", 1),
         Entry("Restore_L", "Restore L", 1),
@@ -47,7 +71,25 @@ object Anime4kModels {
         Entry("Anime4K_Upscale_GAN_x4_UUL", "GAN x4 UUL (heaviest)", 4),
     )
 
-    fun scaleOf(name: String): Int = (restore + upscale).firstOrNull { it.name == name }?.scale ?: 1
+    fun allEntries(): List<Entry> = restore + upscale
+
+    fun entryOf(name: String): Entry? = allEntries().firstOrNull { it.name == name }
+
+    fun hasDedicatedUrl(name: String): Boolean = entryOf(name)?.fixedBaseUrl != null
+
+    fun scaleOf(name: String): Int = entryOf(name)?.scale ?: 1
+
+    /**
+     * Resolves the download base URL for [name]:
+     * - If the model has its own [Entry.fixedBaseUrl], always use that URL (ignoring [settingsBaseUrl]).
+     * - Otherwise, use [settingsBaseUrl] (falling back to [DEFAULT_ANIME4K_BASE_URL] if blank).
+     */
+    fun resolveBaseUrl(name: String, settingsBaseUrl: String = DEFAULT_ANIME4K_BASE_URL): String {
+        val dedicated = entryOf(name)?.fixedBaseUrl
+        if (!dedicated.isNullOrBlank()) return dedicated.trim().trimEnd('/')
+        val chosen = settingsBaseUrl.trim().trimEnd('/')
+        return chosen.ifEmpty { DEFAULT_ANIME4K_BASE_URL }
+    }
 
     fun file(context: Context, name: String): File =
         File(File(context.filesDir, "colorizer/anime4k"), "$name.onnx")
@@ -55,16 +97,22 @@ object Anime4kModels {
     fun isInstalled(context: Context, name: String): Boolean = file(context, name).length() > 0
 
     /**
-     * Downloads one model from [baseUrl] (a folder link; the file is `<name>.onnx`) and keeps it only if
-     * it opens as a usable model. Throws [IOException] with a readable message on failure.
+     * Downloads one model and keeps it only if it opens as a usable model.
+     * Throws [IOException] with a readable message on failure.
      */
-    suspend fun download(context: Context, name: String, baseUrl: String, onProgress: (Float) -> Unit = {}) {
+    suspend fun download(
+        context: Context,
+        name: String,
+        baseUrl: String = DEFAULT_ANIME4K_BASE_URL,
+        onProgress: (Float) -> Unit = {},
+    ) {
         withIOContext {
             val target = file(context, name)
             val temp = File(target.parentFile, "$name.part")
+            val resolvedBaseUrl = resolveBaseUrl(name, baseUrl)
             try {
                 temp.parentFile?.mkdirs()
-                val connection = URL(baseUrl.trim().trimEnd('/') + "/$name.onnx").openConnection() as HttpURLConnection
+                val connection = URL("$resolvedBaseUrl/$name.onnx").openConnection() as HttpURLConnection
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 30_000
                 try {
