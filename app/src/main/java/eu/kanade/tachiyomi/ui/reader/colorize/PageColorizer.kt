@@ -44,8 +44,8 @@ import tachiyomi.core.common.util.system.logcat
 
 /**
  * Pipeline order:
- * 1. Upscale/shrink (uncolored) -> 2. OCR & Translate (parallel, does not block colorization) -> 3. Colorize,
- * then draw translated text once colorization finishes (awaiting translation only if still running).
+ * 1. Optional shrink (uncolored) -> 2. OCR & Translate (parallel, does not block colorization)
+ * -> 3. Colorize -> 4. Upscale/Restore (after colorization, regardless of alpha) -> 5. Draw translated text.
  */
 object PageColorizer {
 
@@ -285,14 +285,10 @@ object PageColorizer {
             val doColor = wantColor && pixels <= AiConfig.colorizeMaxPixels
             val shortSide = minOf(bounds.outWidth, bounds.outHeight)
             val normalize = AiConfig.normalizeSide
-            val upscaleInputPixels = if (normalize in 1 until shortSide) {
-                val ratio = normalize.toDouble() / shortSide
-                (pixels * ratio * ratio).toLong()
-            } else {
-                pixels
-            }
-            val doUpscale = wantUpscale && upscaleInputPixels <= AiConfig.upscaleMaxPixels
             val doShrink = normalize in 1 until shortSide
+            val shrinkRatio = if (doShrink) normalize.toDouble() / shortSide else 1.0
+            val postShrinkPixels = if (doShrink) (pixels * shrinkRatio * shrinkRatio).toLong() else pixels
+            val doUpscale = wantUpscale && postShrinkPixels <= AiConfig.upscaleMaxPixels
             val translationConfig = translation?.takeIf { pixels <= AiConfig.colorizeMaxPixels }
             if (!doColor && !doUpscale && !doShrink && !wantFinal && translationConfig == null) {
                 logcat(LogPriority.DEBUG) { "[Perf] SKIP -> Image exceeds pixel limits for enabled operations (${bounds.outWidth}x${bounds.outHeight})" }
@@ -321,7 +317,6 @@ object PageColorizer {
 
             val flightId = finalName ?: baseName
             if (display) {
-                // A prefetch is already working on this exact page: wait for it, then reuse its cached results.
                 prefetchInFlight[flightId]?.let { pending ->
                     logStep("waitPrefetch(hash=$imageHash)") { pending.await() }
                 }
@@ -343,21 +338,18 @@ object PageColorizer {
                 }
             }
 
-            // 1. Upscale/shrink first (on uncolored page), keeping Bitmap in memory when needed downstream.
-            val upscaledBitmap: Bitmap? = if (doUpscale || doShrink || wantFinal) {
-                logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, final=$wantFinal)") {
-                    upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal)
+            // 1. Optional shrink before colorization/OCR (upscaling/restore runs AFTER colorization).
+            var currentBitmap: Bitmap? = if (doShrink) {
+                logStep("1.shrinkBeforeColor(hash=$imageHash, side=$shrinkSide)") {
+                    shrinkBeforeColorizeBitmap(bytes, imageHash, shrinkSide)
                 }
             } else {
                 null
             }
-
-            var currentBitmap: Bitmap? = upscaledBitmap
-            var ownsCurrentBitmap = upscaledBitmap != null
+            var ownsCurrentBitmap = currentBitmap != null
             var retainedBitmapForCaller: Bitmap? = null
 
             try {
-                // Helper to obtain a Bitmap for OCR/Colorization without re-decoding when upscaledBitmap is already in memory.
                 fun ensureWorkingBitmap(stepName: String): Bitmap? {
                     if (currentBitmap != null && !currentBitmap!!.isRecycled) return currentBitmap
                     val decoded = logStep(stepName) { decode(bytes) }
@@ -447,7 +439,7 @@ object PageColorizer {
                     null
                 }
 
-                // 3. Colorize immediately without waiting for translation.
+                // 3. Colorize first while image is un-upscaled (and grayscale).
                 var coloredBytes: ByteArray? = null
                 var coloredBitmap: Bitmap? = null
                 if (doColor) {
@@ -463,8 +455,28 @@ object PageColorizer {
                     }
                 }
 
+                // 4. Run upscaler/restore AFTER colorization (and optional ACNET final pass).
+                val postColorInput: Bitmap? = coloredBitmap ?: currentBitmap
+                var upscaledBitmap: Bitmap? = null
+                if ((doUpscale || wantFinal) && postColorInput != null && !postColorInput.isRecycled) {
+                    val processedAfterColor = logStep("4.upscaleAfterColor(hash=$imageHash, upscale=$doUpscale, final=$wantFinal)") {
+                        upscaleAfterColorizeBitmap(
+                            context = context,
+                            sourceBitmap = postColorInput,
+                            imageHash = imageHash,
+                            doUpscale = doUpscale,
+                            wantFinal = wantFinal,
+                        )
+                    }
+                    if (processedAfterColor !== postColorInput) {
+                        upscaledBitmap = processedAfterColor
+                    }
+                }
+
                 try {
-                    val activeBitmap = coloredBitmap ?: currentBitmap
+                    val activeBitmap = upscaledBitmap ?: coloredBitmap ?: currentBitmap
+                    val activeBytes = if (upscaledBitmap != null) null else coloredBytes
+
                     if (translationConfig == null || translationDeferred == null) {
                         if (display && activeBitmap != null && !activeBitmap.isRecycled) {
                             retainedBitmapForCaller = activeBitmap
@@ -474,7 +486,7 @@ object PageColorizer {
                             )
                         }
                         val src = when {
-                            coloredBytes != null -> Buffer().write(coloredBytes)
+                            activeBytes != null -> Buffer().write(activeBytes)
                             activeBitmap != null && !activeBitmap.isRecycled ->
                                 Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "direct_no_tx"))
                             else -> null
@@ -482,8 +494,7 @@ object PageColorizer {
                         return@coroutineScope RunOutcome(src?.let { DisplayResult.Source(it) })
                     }
 
-                    // Apply translation after colorization finishes (awaits only if translation is still running).
-                    val translatedPage = logStep("4.awaitTranslation(hash=$imageHash)") {
+                    val translatedPage = logStep("5.awaitTranslation(hash=$imageHash)") {
                         translationDeferred.await()
                     }
                     if (translatedPage == null) {
@@ -495,7 +506,7 @@ object PageColorizer {
                             )
                         }
                         val src = when {
-                            coloredBytes != null -> Buffer().write(coloredBytes)
+                            activeBytes != null -> Buffer().write(activeBytes)
                             activeBitmap != null && !activeBitmap.isRecycled ->
                                 Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_null"))
                             else -> Buffer().write(bytes)
@@ -503,13 +514,13 @@ object PageColorizer {
                         return@coroutineScope RunOutcome(DisplayResult.Source(src))
                     }
 
-                    val drawnOutcome = logStep("5.drawTranslation(hash=$imageHash)") {
+                    val drawnOutcome = logStep("6.drawTranslation(hash=$imageHash)") {
                         drawTranslationOutcome(
                             context = context,
                             config = translationConfig,
                             translatedPage = translatedPage,
                             targetBitmap = activeBitmap,
-                            fallbackBytes = coloredBytes ?: bytes,
+                            fallbackBytes = activeBytes ?: bytes,
                             finalName = finalName!!,
                             retainBitmapForDisplay = display,
                         )
@@ -527,13 +538,16 @@ object PageColorizer {
                         )
                     }
                     val fallbackSrc = when {
-                        coloredBytes != null -> Buffer().write(coloredBytes)
+                        activeBytes != null -> Buffer().write(activeBytes)
                         activeBitmap != null && !activeBitmap.isRecycled ->
                             Buffer().write(encode(activeBitmap, activeBitmap.hasAlpha(), "tx_fallback"))
                         else -> Buffer().write(bytes)
                     }
                     return@coroutineScope RunOutcome(DisplayResult.Source(fallbackSrc))
                 } finally {
+                    if (upscaledBitmap != null && upscaledBitmap !== retainedBitmapForCaller && !upscaledBitmap.isRecycled) {
+                        upscaledBitmap.recycle()
+                    }
                     if (coloredBitmap != null && coloredBitmap !== retainedBitmapForCaller && !coloredBitmap.isRecycled) {
                         coloredBitmap.recycle()
                     }
@@ -554,82 +568,62 @@ object PageColorizer {
         }
     }
 
-    /** Step 1: Upscale/refine uncolored image before OCR and colorization, returning Bitmap directly. */
-    private suspend fun upscaleFirstBitmap(
-        context: Context,
+    private fun shrinkBeforeColorizeBitmap(
         bytes: ByteArray,
         imageHash: String,
-        doUpscale: Boolean,
         shrinkSide: Int,
-        pixels: Long,
-        wantFinal: Boolean,
     ): Bitmap? {
         val original = logStep("1a.decodeOriginal(hash=$imageHash)") { decode(bytes) } ?: return null
-        val working = if (shrinkSide > 0) {
-            logStep("1b.shrink(hash=$imageHash, side=$shrinkSide)") { PageResizer.shrink(original, shrinkSide) }
-        } else {
-            original
+        return try {
+            PageResizer.shrink(original, shrinkSide)
+        } finally {
+            if (!original.isRecycled) original.recycle()
         }
-        var current: Bitmap = working
-        try {
-            val upscale = doUpscale && !original.hasAlpha()
-            val finalPass = wantFinal && acnetReady(context) && !original.hasAlpha()
-            if (!upscale && !finalPass) {
-                if (working !== original) {
-                    original.recycle()
-                    return working
-                }
-                original.recycle()
-                return null
-            }
-            if (estimateBytes(pixels, color = false, upscale = upscale, scale = upscaleScale()) > AiConfig.memoryBudgetBytes) {
-                logcat(LogPriority.DEBUG) { "[Perf] 1.upscaleFirst memory budget exceeded -> returning shrunk/original" }
-                if (working !== original) {
-                    original.recycle()
-                    return working
-                }
-                original.recycle()
-                return null
-            }
+    }
 
-            logStep("1d.upscaleMutexLock(hash=$imageHash)") {
-                upscaleMutex.withLock {
-                    if (upscale) {
-                        val enlarged = logStep("1e.upscalerEngine.process(hash=$imageHash)") {
-                            (upscalerEngine(context) ?: error("No upscaler model"))
-                                .process(current, AiConfig.upscaleMaxOutputPixels, PageResizer.MAX_SIDE)
-                        }
-                        if (current !== working && !current.isRecycled) current.recycle()
-                        current = enlarged
+    /** Step 4: Upscale/restore AFTER colorization regardless of alpha channel. */
+    private suspend fun upscaleAfterColorizeBitmap(
+        context: Context,
+        sourceBitmap: Bitmap,
+        imageHash: String,
+        doUpscale: Boolean,
+        wantFinal: Boolean,
+    ): Bitmap {
+        val pixels = sourceBitmap.width.toLong() * sourceBitmap.height
+        val upscale = doUpscale
+        val finalPass = wantFinal && acnetReady(context)
+        if (!upscale && !finalPass) return sourceBitmap
+
+        if (estimateBytes(pixels, color = false, upscale = upscale, scale = upscaleScale()) > AiConfig.memoryBudgetBytes) {
+            logcat(LogPriority.DEBUG) { "[Perf] 4.upscaleAfterColor memory budget exceeded -> skipping upscaler" }
+            return sourceBitmap
+        }
+
+        var current: Bitmap = sourceBitmap
+        return try {
+            upscaleMutex.withLock {
+                if (upscale) {
+                    val enlarged = logStep("4a.upscalerEngine.process(hash=$imageHash)") {
+                        (upscalerEngine(context) ?: error("No upscaler model"))
+                            .process(current, AiConfig.upscaleMaxOutputPixels, PageResizer.MAX_SIDE)
                     }
-                    if (finalPass) {
-                        val refined = logStep("1f.acnetFinalPass(hash=$imageHash)") {
-                            acnetFinalPass(context, current)
-                        }
-                        if (refined !== current && current !== working && !current.isRecycled) current.recycle()
-                        current = refined
+                    if (current !== sourceBitmap && !current.isRecycled) current.recycle()
+                    current = enlarged
+                }
+                if (finalPass) {
+                    val refined = logStep("4b.acnetFinalPass(hash=$imageHash)") {
+                        acnetFinalPass(context, current)
                     }
+                    if (refined !== current && current !== sourceBitmap && !current.isRecycled) current.recycle()
+                    current = refined
                 }
             }
-
-            if (current === original) {
-                original.recycle()
-                return null
-            }
-            if (working !== original && current !== working && !working.isRecycled) {
-                working.recycle()
-            }
-            if (!original.isRecycled) original.recycle()
-            return current
+            current
         } catch (e: CancellationException) {
-            if (current !== working && current !== original && !current.isRecycled) current.recycle()
-            if (working !== original && !working.isRecycled) working.recycle()
-            if (!original.isRecycled) original.recycle()
+            if (current !== sourceBitmap && !current.isRecycled) current.recycle()
             throw e
         } catch (e: Throwable) {
-            if (current !== working && current !== original && !current.isRecycled) current.recycle()
-            if (working !== original && !working.isRecycled) working.recycle()
-            if (!original.isRecycled) original.recycle()
+            if (current !== sourceBitmap && !current.isRecycled) current.recycle()
             val accelerated = doUpscale && AiConfig.upscaleAcceleration != Acceleration.CPU
             if (accelerated && !acceleratorFailed) {
                 acceleratorFailed = true
@@ -741,11 +735,11 @@ object PageColorizer {
 
         val engine = acnetManager.getOrPut(key) { Anime4kUpscaler(context, acceleration, AiConfig.aiThreads) }
 
-        val enlarged = logStep("1f1.acnet.upscale(${page.width}x${page.height})") {
+        val enlarged = logStep("4b1.acnet.upscale(${page.width}x${page.height})") {
             engine.upscale(page)
         }
         if (!AiConfig.upscaleFinalPassKeepSize) return capSize(enlarged)
-        val restored = logStep("1f2.acnet.resizeTo(${page.width}x${page.height})") {
+        val restored = logStep("4b2.acnet.resizeTo(${page.width}x${page.height})") {
             PageResizer.resizeTo(enlarged, page.width, page.height)
         }
         if (restored !== enlarged && !enlarged.isRecycled) enlarged.recycle()
@@ -797,7 +791,7 @@ object PageColorizer {
         retainBitmapForDisplay: Boolean,
     ): RunOutcome? {
         val decodedFallback = if (targetBitmap == null || targetBitmap.isRecycled) {
-            logStep("5a.decodeTarget") { decode(fallbackBytes) } ?: return null
+            logStep("6a.decodeTarget") { decode(fallbackBytes) } ?: return null
         } else {
             null
         }
@@ -805,7 +799,7 @@ object PageColorizer {
         var drawn: Bitmap? = null
         var retained: Bitmap? = null
         try {
-            val result = logStep("5b.renderer.render(blocks=${translatedPage.blocks.size})") {
+            val result = logStep("6b.renderer.render(blocks=${translatedPage.blocks.size})") {
                 PageTranslationRenderer.render(target, translatedPage, config.font.typeface(context))
             }
             if (result !== target) drawn = result
@@ -815,7 +809,6 @@ object PageColorizer {
             val cacheTarget = cacheFile(appContext, finalName)
 
             if (retainBitmapForDisplay && !result.isRecycled) {
-                // The caller keeps showing this bitmap, so the cache write happens in the background.
                 ioScope.launch {
                     runCatching {
                         if (!result.isRecycled) {
@@ -831,9 +824,7 @@ object PageColorizer {
                 )
             }
 
-            // Background work: encode once, save it, and hand the same bytes back. (The bitmap is recycled below,
-            // so it must not be encoded from another coroutine.)
-            val encoded = logStep("5c.encodeTranslated") { encode(result, hasAlpha, "drawTranslation") }
+            val encoded = logStep("6c.encodeTranslated") { encode(result, hasAlpha, "drawTranslation") }
             runCatching { saveCachedPage(cacheTarget, encoded) }
             return RunOutcome(DisplayResult.Source(Buffer().write(encoded)))
         } finally {
@@ -889,7 +880,6 @@ object PageColorizer {
 
     private fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 
-    /** True if any pixel of [bitmap] is not fully opaque. Scans in bands so it needs little memory. */
     private fun hasTransparentPixels(bitmap: Bitmap): Boolean {
         if (!bitmap.hasAlpha()) return false
         return try {
@@ -908,14 +898,12 @@ object PageColorizer {
             }
             false
         } catch (e: Throwable) {
-            true // when unsure, keep the lossless format
+            true
         }
     }
 
     private fun encode(bitmap: Bitmap, hasAlpha: Boolean, tag: String = "encode"): ByteArray {
         val startMs = SystemClock.elapsedRealtime()
-        // PNG only when some pixel is really transparent. Bitmaps made with Bitmap.createBitmap() are flagged
-        // hasAlpha even when fully opaque, and PNG of a full page costs ~2.4 s and ~5 MB versus a fraction of that for JPEG.
         val format = if (hasAlpha && hasTransparentPixels(bitmap)) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         val output = ByteArrayOutputStream()
         bitmap.compress(format, JPEG_QUALITY, output)
@@ -1007,7 +995,7 @@ object PageColorizer {
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
         val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
-        val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
+        val upscaleStamp = if (upscale) "post_${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
         return "${imageHash}_c${color}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
     }
