@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
+import eu.kanade.tachiyomi.ui.reader.colorize.CoverStore
 import eu.kanade.tachiyomi.ui.reader.colorize.PostProcessManager
 import eu.kanade.tachiyomi.ui.reader.loader.ChapterLoader
 import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
@@ -318,6 +319,7 @@ class ReaderViewModel(
             }
         }
         MangaTranslationContext.currentChapterPages = null
+        CoverStore.currentPageBytes = null
     }
 
     /** The download folder of a chapter, or null when it is not downloaded as a folder. */
@@ -536,6 +538,9 @@ class ReaderViewModel(
 
         val selectedChapter = page.chapter
         val pages = selectedChapter.pages ?: return
+
+        // The colorize settings can use this page as the manga's cover.
+        CoverStore.currentPageBytes = { page.stream?.invoke()?.use { it.readBytes() } }
 
         // Save last page read and mark as read if needed
         viewModelScope.launchNonCancellable {
