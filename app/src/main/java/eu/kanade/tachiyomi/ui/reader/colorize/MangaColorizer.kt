@@ -35,7 +35,7 @@ class MangaColorizer(
     acceleration: Acceleration = Acceleration.CPU,
     threads: Int = 0,
     private val guide: SamFeatures? = null,
-) : Closeable {
+) : ColorEngine {
     /**
      * Predicted RGB at inference resolution ([width] x [height]),
      * interleaved (R,G,B per pixel), values in [0, 1].
@@ -53,9 +53,6 @@ class MangaColorizer(
     private val zeroSam0: FloatArray? = if (guide?.level0 == null) FloatArray(256 * 64 * 64) else null
     private val zeroSam1: FloatArray? = if (guide?.level1 == null) FloatArray(256 * 32 * 32) else null
     private val zeroWd14 = FloatArray(1024)
-
-    // Reusable 1x3 Rec.601 luminance kernel.
-    private val lumaWeights = floatArrayOf(0.299f, 0.587f, 0.114f)
 
     init {
         check(OpenCVLoader.initLocal()) { "OpenCV native library failed to load" }
@@ -85,7 +82,7 @@ class MangaColorizer(
         }
     }
 
-    fun predict(input: Bitmap): Chroma = measureStep("predict(${input.width}x${input.height})") {
+    override fun predict(input: Bitmap): Chroma = measureStep("predict(${input.width}x${input.height})") {
         Mats().use { m ->
             val rgba = m.mat()
             toMat(input, rgba)
@@ -140,163 +137,8 @@ class MangaColorizer(
      * Builds the colored page while reducing low-resolution upscaled lighting blur on text and sharp lines.
      * Alpha is preserved.
      */
-    fun render(input: Bitmap, chroma: Chroma, intensity: Float = 1f): Bitmap {
-        require(intensity in 0f..1.2f) { "intensity must be within 0..1.2" }
-        return measureStep("render(${input.width}x${input.height}, chroma=${chroma.width}x${chroma.height}, intensity=$intensity)") {
-            Mats().use { m ->
-                val rgba = m.mat()
-                toMat(input, rgba)
-                renderFromRgba(m, rgba, input.width, input.height, chroma, intensity)
-            }
-        }
-    }
-
-    internal fun renderFromRgba(
-        m: Mats,
-        rgba: Mat,
-        width: Int,
-        height: Int,
-        chroma: Chroma,
-        intensity: Float = 1f,
-    ): Bitmap {
-        require(intensity in 0f..1.2f) { "intensity must be within 0..1.2" }
-        require(chroma.width > 0 && chroma.height > 0 && chroma.rgb.size == chroma.width * chroma.height * 3) {
-            "Invalid chroma dimensions ${chroma.width}x${chroma.height} for buffer size ${chroma.rgb.size}"
-        }
-        return measureStep("renderFromRgba(${width}x${height}, chroma=${chroma.width}x${chroma.height}, intensity=$intensity)") {
-            val fullSize = Size(width.toDouble(), height.toDouble())
-
-            // Original luminance (Rec.601), full size, computed directly from RGBA without extra RGB8 copy.
-            val rgb = m.mat()
-            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
-            rgb.convertTo(rgb, CvType.CV_32FC3, 1.0 / 255.0)
-
-            val guideY = m.mat()
-            luma(m, rgb, guideY)
-
-            // Model color and luminance at dynamic model resolution (rows = height, cols = width).
-            val modelRgb = m.mat(chroma.height, chroma.width, CvType.CV_32FC3)
-            modelRgb.put(0, 0, chroma.rgb)
-            val modelY = m.mat()
-            luma(m, modelRgb, modelY)
-
-            // Upscale model color and luminance directly to page size.
-            val fullRgb = m.mat()
-            Imgproc.resize(modelRgb, fullRgb, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-            m.free(modelRgb)
-
-            val fullY = m.mat()
-            Imgproc.resize(modelY, fullY, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
-            m.free(modelY)
-
-            // Saturation: scale chroma around upscaled model luminance, before normalizing.
-            val colorY3 = m.mat()
-            Core.merge(listOf(fullY, fullY, fullY), colorY3)
-
-            val satColor = m.mat()
-            Core.subtract(fullRgb, colorY3, satColor)
-            m.free(fullRgb)
-
-            val intensityScalar = Scalar(intensity.toDouble(), intensity.toDouble(), intensity.toDouble())
-            Core.multiply(satColor, intensityScalar, satColor)
-            Core.add(satColor, colorY3, satColor)
-            Core.max(satColor, ZERO_SCALAR_3, satColor)
-            Core.min(satColor, ONE_SCALAR_3, satColor)
-
-            // Normalize to luminance 1 so only the hue/saturation remains.
-            val satY = m.mat()
-            luma(m, satColor, satY)
-            Core.max(satY, Y_EPS_SCALAR_1, satY)
-
-            val satY3 = m.mat()
-            Core.merge(listOf(satY, satY, satY), satY3)
-            m.free(satY)
-
-            val hue = rgb // Reuse `rgb` Mat for normalized hue.
-            Core.divide(satColor, satY3, hue)
-            m.free(satColor)
-            m.free(satY3)
-
-            // 2. Model lighting (upscaled from model inference resolution).
-            val light = fullY // Reuse `fullY` Mat for model lighting.
-            Core.max(light, LIGHT_FLOOR_SCALAR_1, light)
-
-            // 3. Detail ratio from original luminance vs local blur.
-            val lowGuide = m.mat()
-            Imgproc.blur(guideY, lowGuide, BLUR_KERNEL_SIZE)
-            Core.max(lowGuide, LIGHT_FLOOR_SCALAR_1, lowGuide)
-
-            val detail = m.mat()
-            Core.divide(guideY, lowGuide, detail)
-            m.free(lowGuide)
-
-            Core.min(detail, ONE_SCALAR_1, detail)
-            Core.max(detail, ZERO_SCALAR_1, detail)
-
-            val detailShaped = m.mat()
-            Core.pow(detail, DETAIL_STRENGTH.toDouble(), detailShaped)
-            m.free(detail)
-
-            // 4. Weight model lighting by original luminance guideY so dark text/strokes
-            //    are not blurred by low-res upscaled `light`.
-            val darkMask = m.mat()
-            Core.min(guideY, ONE_SCALAR_1, darkMask)
-            Core.max(darkMask, ZERO_SCALAR_1, darkMask)
-
-            // lightWithDetail = light * detailShaped (reusing `light` buffer)
-            Core.multiply(light, detailShaped, light)
-
-            // sharpGuideWithDetail = guideY * detailShaped (reusing `detailShaped` buffer)
-            Core.multiply(guideY, detailShaped, detailShaped)
-            m.free(guideY)
-
-            // invMask = 1.0 - darkMask (reusing `colorY3` buffer)
-            val invMask = colorY3
-            Core.multiply(darkMask, NEG_ONE_SCALAR_1, invMask)
-            Core.add(invMask, ONE_SCALAR_1, invMask)
-
-            // partLight = light * darkMask (reusing `light` buffer)
-            Core.multiply(light, darkMask, light)
-            m.free(darkMask)
-
-            // partSharp = sharpGuideWithDetail * invMask (reusing `detailShaped` buffer)
-            Core.multiply(detailShaped, invMask, detailShaped)
-            m.free(invMask)
-
-            // finalY = partLight + partSharp (reusing `light` buffer)
-            val finalY = light
-            Core.add(light, detailShaped, finalY)
-            m.free(detailShaped)
-
-            val finalY3 = m.mat()
-            Core.merge(listOf(finalY, finalY, finalY), finalY3)
-            m.free(finalY)
-
-            val result = m.mat()
-            Core.multiply(hue, finalY3, result)
-            m.free(hue)
-            m.free(finalY3)
-            Core.max(result, ZERO_SCALAR_3, result)
-            Core.min(result, ONE_SCALAR_3, result)
-
-            val out8 = m.mat()
-            result.convertTo(out8, CvType.CV_8UC3, 255.0)
-            m.free(result)
-
-            val out = m.mat()
-            Imgproc.cvtColor(out8, out, Imgproc.COLOR_RGB2RGBA)
-            m.free(out8)
-
-            val alpha = m.mat()
-            Core.extractChannel(rgba, alpha, 3)
-            Core.insertChannel(alpha, out, 3)
-            m.free(alpha)
-
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            Utils.matToBitmap(out, bitmap)
-            bitmap
-        }
-    }
+    override fun render(input: Bitmap, chroma: Chroma, intensity: Float): Bitmap =
+        ChromaRenderer.render(input, chroma, intensity)
 
     override fun close() {
         session.close()
@@ -337,14 +179,6 @@ class MangaColorizer(
         } finally {
             tensors.forEach { it.close() }
         }
-    }
-
-    /** Rec.601 luminance: 0.299R + 0.587G + 0.114B. Input CV_32FC3, output CV_32FC1. */
-    private fun luma(m: Mats, rgb: Mat, dst: Mat) {
-        val kernel = m.mat(1, 3, CvType.CV_32F)
-        kernel.put(0, 0, lumaWeights)
-        Core.transform(rgb, dst, kernel)
-        m.free(kernel)
     }
 
     internal fun toMat(bitmap: Bitmap, destination: Mat) {
