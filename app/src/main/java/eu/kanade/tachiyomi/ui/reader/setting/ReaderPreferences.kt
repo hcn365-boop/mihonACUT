@@ -182,6 +182,20 @@ class ReaderPreferences(
 
     val colorizeModelUrl: Preference<String> = preferenceStore.getString("pref_colorize_model_url", COLORIZE_MODEL_URL)
 
+    // Which colorizer model: "MANGA_LIGHT" or "COLORUNET"
+    val colorizeModelType: Preference<String> = preferenceStore.getString("pref_colorize_model_type", "MANGA_LIGHT")
+
+    // ColorUNet: take the first colored portrait page of a manga as its cover (color reference)
+    val colorizeAutoCover: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_auto_cover", true)
+
+    val colorUnetModelUrl: Preference<String> = preferenceStore.getString("pref_colorunet_model_url", COLORUNET_MODEL_URL)
+
+    val colorUnetRefModelUrl: Preference<String> =
+        preferenceStore.getString("pref_colorunet_ref_model_url", COLORUNET_REF_MODEL_URL)
+
+    val colorUnetEncoderUrl: Preference<String> =
+        preferenceStore.getString("pref_colorunet_encoder_url", COLORUNET_ENCODER_URL)
+
     // Use the SAM features guide from assets
     val colorizeUseSam: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_use_sam", false)
 
@@ -450,6 +464,12 @@ class ReaderPreferences(
         
         const val COLORIZE_MODEL_URL = "https://huggingface.co/sharky172/manga-light-colorizer/resolve/" +
             "2fb022c4ce55632b7671a1df306f63984928e36a/models/v6_generator.onnx"
+
+        private const val COLORUNET_BASE_URL =
+            "https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/"
+        const val COLORUNET_MODEL_URL = COLORUNET_BASE_URL + "colorizer-fp16.onnx"
+        const val COLORUNET_REF_MODEL_URL = COLORUNET_BASE_URL + "colorizer-ref-fp16.onnx"
+        const val COLORUNET_ENCODER_URL = COLORUNET_BASE_URL + "ref-encoder-fp16.onnx"
 
         const val UPSCALE_MODELS_BASE_URL = "https://github.com/kato-megumi/anime4kOnnx/raw/master/anime4kOnnx"
         
