@@ -1133,6 +1133,28 @@
     <string name="ai_model_installed_toast">%1$s installed</string>
     <string name="ai_download_failed">Download failed</string>
 
+
+    <!-- أضف هذه الأسطر داخل <resources> في values/strings.xml (الموجود فيه ai_colorizer_model وغيرها) -->
+<string name="ai_colorize_model_type">Colorizer model</string>
+<string name="ai_colorize_model_manga_light">Manga Light V6 (default)</string>
+<string name="ai_colorize_model_colorunet">ColorUNet Manga 61M (supports cover)</string>
+<string name="ai_colorunet_model">ColorUNet model</string>
+<string name="ai_colorunet_model_url">ColorUNet model link</string>
+<string name="ai_cover_auto">Pick the cover automatically (first colored portrait page)</string>
+<string name="ai_cover_files">Cover files (encoder + cover colorizer)</string>
+<string name="ai_cover_encoder_url">Cover encoder link</string>
+<string name="ai_cover_colorizer_url">Cover colorizer link</string>
+<string name="ai_cover_status_none">Cover: none</string>
+<string name="ai_cover_status_auto">Cover: picked automatically</string>
+<string name="ai_cover_status_manual">Cover: set by you</string>
+<string name="ai_cover_set_current">Use current page as cover</string>
+<string name="ai_cover_remove">Remove cover</string>
+<string name="ai_cover_set_done">Cover set</string>
+<string name="ai_cover_set_failed">Could not set the cover</string>
+<string name="ai_cover_need_files">Download the cover files first</string>
+<string name="ai_cover_no_page">No page is open</string>
+    
+
     <string name="ai_upscale_enabled">Upscale pages</string>
     <string name="ai_upscale_pipeline_order">Steps run in this order: 1 shrink, 2 clean, 3 upscale, 4 final pass.</string>
     <string name="ai_upscale_shrink_enabled">1. Shrink big pages first</string>
