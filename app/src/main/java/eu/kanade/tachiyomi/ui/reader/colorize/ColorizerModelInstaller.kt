@@ -14,6 +14,15 @@ import java.net.URL
 
 enum class ModelKind(val minBytes: Long) {
     COLORIZER(1L * 1024 * 1024),
+
+    /** ColorUNet colorizer without cover. */
+    COLORUNET(8L * 1024 * 1024),
+
+    /** ColorUNet colorizer with cover input. */
+    COLORUNET_REF(8L * 1024 * 1024),
+
+    /** Turns a cover page into color tokens. */
+    COVER_ENCODER(8L * 1024 * 1024),
 }
 
 object ColorizerModelInstaller {
@@ -23,7 +32,10 @@ object ColorizerModelInstaller {
     fun normalizeUrl(url: String): String = url.trim().replace("/blob/", "/resolve/")
 
     fun modelFile(context: Context, kind: ModelKind): File = when (kind) {
-        ModelKind.COLORIZER -> PageColorizer.modelFile(context)
+        ModelKind.COLORIZER -> PageColorizer.mangaLightFile(context)
+        ModelKind.COLORUNET -> PageColorizer.colorUnetFile(context)
+        ModelKind.COLORUNET_REF -> CoverStore.refColorizerFile(context)
+        ModelKind.COVER_ENCODER -> CoverStore.encoderFile(context)
     }
 
     fun isInstalled(context: Context, kind: ModelKind = ModelKind.COLORIZER): Boolean =
@@ -105,6 +117,9 @@ object ColorizerModelInstaller {
         try {
             when (kind) {
                 ModelKind.COLORIZER -> MangaColorizer(temp).close()
+                ModelKind.COLORUNET -> ColorUNetColorizer.validate(temp, expectCover = false)
+                ModelKind.COLORUNET_REF -> ColorUNetColorizer.validate(temp, expectCover = true)
+                ModelKind.COVER_ENCODER -> CoverStore.validateEncoder(temp)
             }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Model installation validation failed for ${kind.name}" }
