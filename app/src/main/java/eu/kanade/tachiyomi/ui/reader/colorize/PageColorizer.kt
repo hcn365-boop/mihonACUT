@@ -56,6 +56,7 @@ object PageColorizer {
 
     private const val MODEL_DIR = "colorizer"
     private const val COLORIZER_FILE = "v6_generator.onnx"
+    private const val COLORUNET_FILE = "colorunet_colorizer.onnx"
     private const val UPSCALER_FILE = "anime4k_acnet.onnx"
     private const val CHROMA_CACHE_DIR = "colorizer_cache"
     private const val PAGE_CACHE_DIR = "ai_pages"
@@ -126,15 +127,30 @@ object PageColorizer {
         }
     }
 
-    private val colorizerManager = EngineManager<MangaColorizer>(maxEntries = 1)
+    private val colorizerManager = EngineManager<ColorEngine>(maxEntries = 1)
     private val upscalerManager = EngineManager<PageUpscaler>(maxEntries = 1)
     private val acnetManager = EngineManager<Anime4kUpscaler>(maxEntries = 1)
 
-    fun modelFile(context: Context): File = File(File(context.filesDir, MODEL_DIR), COLORIZER_FILE)
+    fun mangaLightFile(context: Context): File = File(File(context.filesDir, MODEL_DIR), COLORIZER_FILE)
+
+    fun colorUnetFile(context: Context): File = File(File(context.filesDir, MODEL_DIR), COLORUNET_FILE)
+
+    /** The model file of the colorizer chosen in the settings. */
+    fun modelFile(context: Context): File =
+        if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) colorUnetFile(context) else mangaLightFile(context)
 
     fun upscalerModelFile(context: Context): File = File(File(context.filesDir, MODEL_DIR), UPSCALER_FILE)
 
-    private fun samActive(context: Context): Boolean = AiConfig.colorizeUseSam
+    private fun samActive(context: Context): Boolean =
+        AiConfig.colorizeUseSam && AiConfig.colorizeModelType == ColorizeModelType.MANGA_LIGHT
+
+    /** Cache-name part for the ColorUNet model: its cover (or none). Empty for the other model. */
+    private fun modelStamp(context: Context): String =
+        if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) {
+            "_U" + CoverStore.stamp(context, AiConfig.mangaId)
+        } else {
+            ""
+        }
 
     fun isModelInstalled(context: Context): Boolean = modelFile(context).length() > 0
 
@@ -666,6 +682,7 @@ object PageColorizer {
         val grayscale = logStep("3c.looksGrayscale(hash=$imageHash)") { looksGrayscale(sourceBitmap) }
         if (!grayscale) {
             logcat(LogPriority.DEBUG) { "[Perf] 3.colorizeOnly SKIP -> Image is not grayscale" }
+            CoverStore.maybeAuto(context, AiConfig.mangaId, sourceBitmap)
             return null
         }
         if (estimateBytes(pixels, color = true, upscale = false, scale = 1) > AiConfig.memoryBudgetBytes) {
@@ -862,7 +879,10 @@ object PageColorizer {
         if (chromaFile.isFile) return
         val original = logStep("warmChroma.decode(hash=$imageHash)") { decode(bytes) } ?: return
         try {
-            if (!looksGrayscale(original)) return
+            if (!looksGrayscale(original)) {
+                CoverStore.maybeAuto(context, AiConfig.mangaId, original)
+                return
+            }
             prefetchChromaMutex.withLock {
                 colorizeMutex.withLock {
                     if (!chromaFile.isFile) {
@@ -929,8 +949,20 @@ object PageColorizer {
     @Volatile
     private var acceleratorFailed = false
 
-    private fun colorizerEngine(context: Context, model: File): MangaColorizer {
+    private fun colorizerEngine(context: Context, model: File): ColorEngine {
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.colorizeAcceleration
+        if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) {
+            // With a cover the cover colorizer runs; without one the plain colorizer.
+            val cover = CoverStore.active(context, AiConfig.mangaId)
+            val file = if (cover != null) CoverStore.refColorizerFile(context) else model
+            val unetKey = "${file.absolutePath}_${acceleration}/${AiConfig.aiThreads}_${file.lastModified()}"
+            val engine = colorizerManager.getOrPut(unetKey) {
+                logcat(LogPriority.DEBUG) { "[Perf] Creating ColorUNetColorizer engine (${file.name}, $acceleration)" }
+                ColorUNetColorizer(file, acceleration, AiConfig.aiThreads)
+            }
+            (engine as ColorUNetColorizer).cover = cover
+            return engine
+        }
         val sam = samActive(context)
         val setup = "$acceleration/${AiConfig.aiThreads}/sam=$sam"
         val key = "${model.absolutePath}_${setup}_${model.lastModified()}"
@@ -1009,7 +1041,7 @@ object PageColorizer {
         val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
+        return "${imageHash}_c${color}${overlayStamp}${if (sam) "s" else ""}${modelStamp(context)}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
     }
 
     private fun cacheFile(context: Context, name: String): File = File(File(context.cacheDir, PAGE_CACHE_DIR), name)
@@ -1031,7 +1063,7 @@ object PageColorizer {
     }
 
     private fun chromaFile(context: Context, imageHash: String, model: File): File =
-        File(File(context.cacheDir, CHROMA_CACHE_DIR), imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + "_v2")
+        File(File(context.cacheDir, CHROMA_CACHE_DIR), imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + modelStamp(context) + "_v2")
 
     private fun loadChroma(file: File): MangaColorizer.Chroma? {
         if (!file.isFile) return null
