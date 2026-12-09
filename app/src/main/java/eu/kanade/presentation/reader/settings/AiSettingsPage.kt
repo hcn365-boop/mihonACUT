@@ -3,6 +3,7 @@ package eu.kanade.presentation.reader.settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,17 +20,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
+import eu.kanade.tachiyomi.ui.reader.colorize.ColorizeModelType
 import eu.kanade.tachiyomi.ui.reader.colorize.ColorizerModelInstaller
+import eu.kanade.tachiyomi.ui.reader.colorize.CoverStore
 import eu.kanade.tachiyomi.ui.reader.colorize.ModelKind
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsViewModel
 import eu.kanade.translation.MangaTranslationContext
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.SliderItem
@@ -87,32 +94,37 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val enabled by prefs.colorizeEnabled.collectAsState()
+    val modelName by prefs.colorizeModelType.collectAsState()
+    val modelType = ColorizeModelType.fromName(modelName)
     var status by remember { mutableStateOf("") }
-    var colorizerInstalled by remember { mutableStateOf(ColorizerModelInstaller.isInstalled(context)) }
+    var tick by remember { mutableStateOf(0) }
+    var importKind by remember { mutableStateOf(ModelKind.COLORIZER) }
 
-    fun refresh() {
-        colorizerInstalled = ColorizerModelInstaller.isInstalled(context)
-    }
+    val lightInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORIZER) }
+    val unetInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORUNET) }
+    val coverFilesInstalled = remember(tick) { CoverStore.filesReady(context) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            val kind = importKind
             scope.launch {
-                runInstall(context, { status = it }) { ColorizerModelInstaller.importModel(context, ModelKind.COLORIZER, uri) }
-                refresh()
+                runInstall(context, { status = it }) { ColorizerModelInstaller.importModel(context, kind, uri) }
+                tick++
             }
         }
     }
 
-    fun download() {
+    fun download(kinds: List<Pair<ModelKind, String>>) {
         if (status.isNotEmpty()) return
-        val url = prefs.colorizeModelUrl.get()
         scope.launch {
             runInstall(context, { status = it }) {
-                ColorizerModelInstaller.downloadModel(context, ModelKind.COLORIZER, url) { progress ->
-                    status = context.getString(MR.strings.ai_downloading_progress.resourceId, (progress * 100).toInt())
+                for ((kind, url) in kinds) {
+                    ColorizerModelInstaller.downloadModel(context, kind, url) { progress ->
+                        status = context.getString(MR.strings.ai_downloading_progress.resourceId, (progress * 100).toInt())
+                    }
                 }
             }
-            refresh()
+            tick++
         }
     }
 
@@ -129,18 +141,115 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         }
     }
 
-    CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
-
-    ModelRow(
-        title = stringResource(MR.strings.ai_colorizer_model),
-        installed = colorizerInstalled,
-        status = status,
-        onDownload = { download() },
-        onImport = {
-            importLauncher.launch(arrayOf("*/*"))
-        },
+    Text(
+        text = stringResource(MR.strings.ai_colorize_model_type),
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
-    UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
+    ModelChoice(
+        label = stringResource(MR.strings.ai_colorize_model_manga_light),
+        selected = modelType == ColorizeModelType.MANGA_LIGHT,
+        onSelect = { prefs.colorizeModelType.set(ColorizeModelType.MANGA_LIGHT.name) },
+    )
+    ModelChoice(
+        label = stringResource(MR.strings.ai_colorize_model_colorunet),
+        selected = modelType == ColorizeModelType.COLORUNET,
+        onSelect = { prefs.colorizeModelType.set(ColorizeModelType.COLORUNET.name) },
+    )
+
+    if (modelType == ColorizeModelType.MANGA_LIGHT) {
+        CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
+
+        ModelRow(
+            title = stringResource(MR.strings.ai_colorizer_model),
+            installed = lightInstalled,
+            status = status,
+            onDownload = { download(listOf(ModelKind.COLORIZER to prefs.colorizeModelUrl.get())) },
+            onImport = {
+                importKind = ModelKind.COLORIZER
+                importLauncher.launch(arrayOf("*/*"))
+            },
+        )
+        UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
+    } else {
+        ModelRow(
+            title = stringResource(MR.strings.ai_colorunet_model),
+            installed = unetInstalled,
+            status = status,
+            onDownload = { download(listOf(ModelKind.COLORUNET to prefs.colorUnetModelUrl.get())) },
+            onImport = {
+                importKind = ModelKind.COLORUNET
+                importLauncher.launch(arrayOf("*/*"))
+            },
+        )
+        UrlField(stringResource(MR.strings.ai_colorunet_model_url), prefs.colorUnetModelUrl)
+
+        // Cover (color reference)
+        CheckboxItem(label = stringResource(MR.strings.ai_cover_auto), pref = prefs.colorizeAutoCover)
+        ModelRow(
+            title = stringResource(MR.strings.ai_cover_files),
+            installed = coverFilesInstalled,
+            status = status,
+            onDownload = {
+                download(
+                    listOf(
+                        ModelKind.COVER_ENCODER to prefs.colorUnetEncoderUrl.get(),
+                        ModelKind.COLORUNET_REF to prefs.colorUnetRefModelUrl.get(),
+                    ),
+                )
+            },
+            onImport = null,
+        )
+        UrlField(stringResource(MR.strings.ai_cover_encoder_url), prefs.colorUnetEncoderUrl)
+        UrlField(stringResource(MR.strings.ai_cover_colorizer_url), prefs.colorUnetRefModelUrl)
+
+        val mangaId = MangaTranslationContext.mangaId
+        if (mangaId >= 0) {
+            val coverState = remember(tick, mangaId) { CoverStore.state(context, mangaId) }
+            Text(
+                text = when (coverState) {
+                    CoverStore.State.NONE -> stringResource(MR.strings.ai_cover_status_none)
+                    CoverStore.State.AUTO -> stringResource(MR.strings.ai_cover_status_auto)
+                    CoverStore.State.MANUAL -> stringResource(MR.strings.ai_cover_status_manual)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val bytes = withIOContext { CoverStore.currentPageBytes?.invoke() }
+                            val message = when {
+                                !CoverStore.filesReady(context) -> MR.strings.ai_cover_need_files
+                                bytes == null -> MR.strings.ai_cover_no_page
+                                else -> try {
+                                    CoverStore.setCover(context, mangaId, bytes, manual = true)
+                                    AiConfig.requestReload()
+                                    MR.strings.ai_cover_set_done
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    MR.strings.ai_cover_set_failed
+                                }
+                            }
+                            Toast.makeText(context, context.getString(message.resourceId), Toast.LENGTH_SHORT).show()
+                            tick++
+                        }
+                    },
+                ) { Text(stringResource(MR.strings.ai_cover_set_current)) }
+                if (coverState != CoverStore.State.NONE) {
+                    TextButton(
+                        onClick = {
+                            CoverStore.remove(context, mangaId)
+                            AiConfig.requestReload()
+                            tick++
+                        },
+                    ) { Text(stringResource(MR.strings.ai_cover_remove)) }
+                }
+            }
+        }
+    }
 
     IntSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
     IntSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10) { "$it" }
@@ -217,6 +326,20 @@ private fun ScaledSlider(label: String, pref: Preference<Int>, unit: Int, range:
 }
 
 @Composable
+private fun ModelChoice(label: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+@Composable
 private fun UrlField(label: String, pref: Preference<String>) {
     val value by pref.collectAsState()
     OutlinedTextField(
@@ -236,7 +359,7 @@ private fun ModelRow(
     installed: Boolean,
     status: String,
     onDownload: () -> Unit,
-    onImport: () -> Unit,
+    onImport: (() -> Unit)?,
 ) {
     val state = when {
         status.isNotEmpty() -> status
@@ -247,7 +370,9 @@ private fun ModelRow(
         Text(text = "$title: $state", style = MaterialTheme.typography.bodyMedium)
         Row {
             TextButton(onClick = onDownload) { Text(stringResource(MR.strings.ai_model_download)) }
-            TextButton(onClick = onImport) { Text(stringResource(MR.strings.ai_model_import)) }
+            if (onImport != null) {
+                TextButton(onClick = onImport) { Text(stringResource(MR.strings.ai_model_import)) }
+            }
         }
     }
 }
