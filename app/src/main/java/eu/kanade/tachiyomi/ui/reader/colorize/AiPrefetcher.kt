@@ -125,7 +125,7 @@ object AiPrefetcher {
             // prefetched with the old settings would be considered done.
             val signature = "${AiConfig.colorizeEnabled}${AiConfig.colorizeIntensity}${AiConfig.upscaleEnabled}" +
                 "${AiConfig.upscaleFinalPassEnabled}${AiConfig.normalizeSide}${AiConfig.saturation}" +
-                "${translation != null}${translation?.ocrMode}"
+                "${translation != null}${translation?.ocrMode}${AiConfig.colorizeModelType}${CoverStore.version}"
             if (signature != doneSignature || done.size > 64) {
                 done.clear()
                 doneSignature = signature
