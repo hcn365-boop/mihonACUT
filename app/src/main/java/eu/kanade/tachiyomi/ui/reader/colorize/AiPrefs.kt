@@ -30,6 +30,8 @@ class AiPrefs(
     val colorizeMaxMegapixels: Preference<Int> = own(base.colorizeMaxMegapixels)
     val colorizePreloadCount: Preference<Int> = own(base.colorizePreloadCount)
     val colorizeUseSam: Preference<Boolean> = own(base.colorizeUseSam)
+    val colorizeModelType: Preference<String> = own(base.colorizeModelType)
+    val colorizeAutoCover: Preference<Boolean> = own(base.colorizeAutoCover)
     val colorizeSaturationEnabled: Preference<Boolean> = own(base.colorizeSaturationEnabled)
     val colorizeSaturation: Preference<Int> = own(base.colorizeSaturation)
 
@@ -73,6 +75,9 @@ class AiPrefs(
     // region Always general
 
     val colorizeModelUrl: Preference<String> = base.colorizeModelUrl
+    val colorUnetModelUrl: Preference<String> = base.colorUnetModelUrl
+    val colorUnetRefModelUrl: Preference<String> = base.colorUnetRefModelUrl
+    val colorUnetEncoderUrl: Preference<String> = base.colorUnetEncoderUrl
     val upscaleModelsBaseUrl: Preference<String> = base.upscaleModelsBaseUrl
     val colorizeAcceleration: Preference<String> = base.colorizeAcceleration
     val upscaleAcceleration: Preference<String> = base.upscaleAcceleration
@@ -104,7 +109,7 @@ class AiPrefs(
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
     val appearancePrefs: List<Preference<*>> = listOf(
-        colorizeEnabled, colorizeUseSam, colorizeIntensity, colorizeMaxMegapixels,
+        colorizeEnabled, colorizeUseSam, colorizeModelType, colorizeAutoCover, colorizeIntensity, colorizeMaxMegapixels,
         colorizeSaturationEnabled, colorizeSaturation,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
@@ -125,6 +130,8 @@ class AiPrefs(
         reset(colorizeMaxMegapixels)
         reset(colorizePreloadCount)
         reset(colorizeUseSam)
+        reset(colorizeModelType)
+        reset(colorizeAutoCover)
         reset(colorizeSaturationEnabled)
         reset(colorizeSaturation)
         reset(upscaleEnabled)
@@ -197,6 +204,8 @@ class AiPrefs(
         copy(base.colorizeMaxMegapixels)
         copy(base.colorizePreloadCount)
         copy(base.colorizeUseSam)
+        copy(base.colorizeModelType)
+        copy(base.colorizeAutoCover)
         copy(base.colorizeSaturationEnabled)
         copy(base.colorizeSaturation)
         copy(base.upscaleEnabled)
