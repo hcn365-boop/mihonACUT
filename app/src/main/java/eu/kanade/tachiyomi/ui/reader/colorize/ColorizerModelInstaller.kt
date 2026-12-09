@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.colorize
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import kotlinx.coroutines.currentCoroutineContext
@@ -11,6 +12,9 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class ModelKind(val minBytes: Long) {
     COLORIZER(1L * 1024 * 1024),
@@ -123,6 +127,7 @@ object ColorizerModelInstaller {
             }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Model installation validation failed for ${kind.name}" }
+            writeErrorLog(context, kind, temp, e)
             throw IOException("This is not a valid ${kind.name.lowercase()} model: ${e.message}", e)
         }
         val target = modelFile(context, kind)
@@ -131,5 +136,30 @@ object ColorizerModelInstaller {
             temp.copyTo(target, overwrite = true)
         }
         logcat(LogPriority.DEBUG) { "Model ${kind.name} successfully installed and verified." }
+    }
+
+    /** File with the full text of install errors, kept in the app's external files folder (Android/data/<app>/files). */
+    fun errorLogFile(context: Context): File {
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        return File(dir, "model_install_errors.txt")
+    }
+
+    /** Appends the complete error (not the shortened toast text) to [errorLogFile]. Never throws. */
+    private fun writeErrorLog(context: Context, kind: ModelKind, temp: File, error: Throwable) {
+        try {
+            val file = errorLogFile(context)
+            // Keep the file small: start over when it grows past 256 KB.
+            if (file.length() > 256 * 1024) file.delete()
+            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            file.appendText(
+                buildString {
+                    appendLine("==== $time  model=${kind.name}  file=${temp.name}  size=${temp.length()} bytes")
+                    appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}, android=${Build.VERSION.SDK_INT}, abi=${Build.SUPPORTED_ABIS.joinToString()}")
+                    appendLine(error.stackTraceToString())
+                    appendLine()
+                },
+            )
+        } catch (_: Throwable) {
+        }
     }
 }
