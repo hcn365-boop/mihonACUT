@@ -53,6 +53,9 @@ class TranslationConfig(
 class AiSnapshot(
     val colorizeEnabled: Boolean = false,
     val colorizeUseSam: Boolean = true,
+    /** [ColorizeModelType] name. */
+    val colorizeModelType: String = "MANGA_LIGHT",
+    val colorizeAutoCover: Boolean = true,
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
     val colorizeMaxPixels: Long = 12_000_000L,
@@ -123,6 +126,8 @@ object AiConfig {
 
     val colorizeEnabled: Boolean get() = s.colorizeEnabled
     val colorizeUseSam: Boolean get() = s.colorizeUseSam
+    val colorizeModelType: ColorizeModelType get() = ColorizeModelType.fromName(s.colorizeModelType)
+    val colorizeAutoCover: Boolean get() = s.colorizeAutoCover
     val colorizeIntensity: Float get() = s.colorizeIntensity
     val colorizeMaxPixels: Long get() = s.colorizeMaxPixels
     val upscaleEnabled: Boolean get() = s.upscaleEnabled
@@ -277,6 +282,8 @@ object AiConfig {
     ): AiSnapshot = AiSnapshot(
         colorizeEnabled = p.colorizeEnabled.get(),
         colorizeUseSam = p.colorizeUseSam.get(),
+        colorizeModelType = p.colorizeModelType.get(),
+        colorizeAutoCover = p.colorizeAutoCover.get(),
         colorizeIntensity = p.colorizeIntensity.get() / 100f,
         colorizeMaxPixels = p.colorizeMaxMegapixels.get() * 1_000_000L,
         upscaleEnabled = p.upscaleEnabled.get(),
