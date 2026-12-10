@@ -27,6 +27,7 @@ class AiPrefs(
 
     val colorizeEnabled: Preference<Boolean> = own(base.colorizeEnabled)
     val colorizeIntensity: Preference<Int> = own(base.colorizeIntensity)
+    val colorizeHueShift: Preference<Int> = own(base.colorizeHueShift)
     val colorizeMaxMegapixels: Preference<Int> = own(base.colorizeMaxMegapixels)
     val colorizePreloadCount: Preference<Int> = own(base.colorizePreloadCount)
     val colorizeUseSam: Preference<Boolean> = own(base.colorizeUseSam)
@@ -104,7 +105,7 @@ class AiPrefs(
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
     val appearancePrefs: List<Preference<*>> = listOf(
-        colorizeEnabled, colorizeUseSam, colorizeIntensity, colorizeMaxMegapixels,
+        colorizeEnabled, colorizeUseSam, colorizeIntensity, colorizeHueShift, colorizeMaxMegapixels,
         colorizeSaturationEnabled, colorizeSaturation,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
@@ -122,6 +123,7 @@ class AiPrefs(
         fun <T> reset(pref: Preference<T>) = pref.set(pref.defaultValue())
         reset(colorizeEnabled)
         reset(colorizeIntensity)
+        reset(colorizeHueShift)
         reset(colorizeMaxMegapixels)
         reset(colorizePreloadCount)
         reset(colorizeUseSam)
@@ -194,6 +196,7 @@ class AiPrefs(
         fun <T> copy(general: Preference<T>) = base.scoped(general, key).set(general.get())
         copy(base.colorizeEnabled)
         copy(base.colorizeIntensity)
+        copy(base.colorizeHueShift)
         copy(base.colorizeMaxMegapixels)
         copy(base.colorizePreloadCount)
         copy(base.colorizeUseSam)
