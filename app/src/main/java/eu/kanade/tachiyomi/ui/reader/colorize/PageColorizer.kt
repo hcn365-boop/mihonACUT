@@ -641,7 +641,7 @@ object PageColorizer {
 
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
-    /** Step 3: Colorize (and apply saturation + default colorize overlay filter) without waiting for translation. */
+    /** Step 3: Colorize (and apply hue shift + saturation + default colorize overlay filter) without waiting for translation. */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
         sourceBitmap: Bitmap,
@@ -690,6 +690,15 @@ object PageColorizer {
                     }
                     var page = logStep("3h.engine.render(hash=$imageHash)") {
                         engine.render(sourceBitmap, chroma, intensity)
+                    }
+
+                    val hueShift = AiConfig.colorizeHueShift
+                    if (hueShift != 0f) {
+                        val shifted = logStep("3h2.applyHueShift(hash=$imageHash, hue=$hueShift)") {
+                            applyHueShift(page, hueShift)
+                        }
+                        if (shifted !== page && !page.isRecycled) page.recycle()
+                        page = shifted
                     }
 
                     val saturation = AiConfig.saturation
@@ -750,6 +759,36 @@ object PageColorizer {
         }
         if (restored !== enlarged && !enlarged.isRecycled) enlarged.recycle()
         return restored
+    }
+
+    private fun applyHueShift(bitmap: Bitmap, degrees: Float): Bitmap {
+        val width = bitmap.width
+        val height = bitmap.height
+        val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
+        val bandRows = 64
+        val band = IntArray(width * bandRows)
+        val hsv = FloatArray(3)
+        val shift = ((degrees % 360f) + 360f) % 360f
+
+        var y = 0
+        while (y < height) {
+            val rows = minOf(bandRows, height - y)
+            val count = width * rows
+            bitmap.getPixels(band, 0, width, 0, y, width, rows)
+            for (i in 0 until count) {
+                val pixel = band[i]
+                val alpha = pixel ushr 24
+                if (alpha == 0) continue
+                Color.colorToHSV(pixel, hsv)
+                if (hsv[1] > 0.001f) {
+                    hsv[0] = (hsv[0] + shift) % 360f
+                    band[i] = Color.HSVToColor(alpha, hsv)
+                }
+            }
+            output.setPixels(band, 0, width, 0, y, width, rows)
+            y += rows
+        }
+        return output
     }
 
     private fun applySaturation(bitmap: Bitmap, saturation: Float): Bitmap {
@@ -1006,10 +1045,11 @@ object PageColorizer {
         sam: Boolean,
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
+        val hueStamp = if (intensity < 0f) "" else "_h${AiConfig.colorizeHueShift.roundToInt()}"
         val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
+        return "${imageHash}_c${color}${hueStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
     }
 
     private fun cacheFile(context: Context, name: String): File = File(File(context.cacheDir, PAGE_CACHE_DIR), name)
