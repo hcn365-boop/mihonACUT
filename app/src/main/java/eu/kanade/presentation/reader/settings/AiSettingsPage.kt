@@ -187,8 +187,10 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         UrlField(stringResource(MR.strings.ai_colorunet_model_url), prefs.colorUnetModelUrl)
 
         CheckboxItem(label = stringResource(MR.strings.ai_colorize_direct_mode), pref = prefs.colorizeDirectMode)
+        CheckboxItem(label = stringResource(MR.strings.ai_colorize_force_fix), pref = prefs.colorizeForceFix)
 
         // Cover (color reference)
+        CheckboxItem(label = stringResource(MR.strings.ai_cover_use), pref = prefs.colorizeUseCover)
         CheckboxItem(label = stringResource(MR.strings.ai_cover_auto), pref = prefs.colorizeAutoCover)
         ModelRow(
             title = stringResource(MR.strings.ai_cover_encoder),
@@ -227,6 +229,19 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         )
 
         val mangaId = MangaTranslationContext.mangaId
+        val useCover by prefs.colorizeUseCover.collectAsState()
+        val hasCover = mangaId >= 0 &&
+            remember(tick, mangaId) { CoverStore.state(context, mangaId) } != CoverStore.State.NONE
+        Text(
+            text = when {
+                !coverColorizerInstalled -> stringResource(MR.strings.ai_active_plain)
+                hasCover && useCover -> stringResource(MR.strings.ai_active_cover)
+                nullTokensInstalled -> stringResource(MR.strings.ai_active_null)
+                else -> stringResource(MR.strings.ai_active_plain)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
         if (mangaId >= 0) {
             val coverState = remember(tick, mangaId) { CoverStore.state(context, mangaId) }
             Text(
