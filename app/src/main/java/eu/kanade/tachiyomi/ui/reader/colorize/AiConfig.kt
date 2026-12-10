@@ -56,6 +56,7 @@ class AiSnapshot(
     /** [ColorizeModelType] name. */
     val colorizeModelType: String = "MANGA_LIGHT",
     val colorizeAutoCover: Boolean = true,
+    val colorizeDirectMode: Boolean = false,
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
     val colorizeMaxPixels: Long = 12_000_000L,
@@ -128,6 +129,7 @@ object AiConfig {
     val colorizeUseSam: Boolean get() = s.colorizeUseSam
     val colorizeModelType: ColorizeModelType get() = ColorizeModelType.fromName(s.colorizeModelType)
     val colorizeAutoCover: Boolean get() = s.colorizeAutoCover
+    val colorizeDirectMode: Boolean get() = s.colorizeDirectMode
     val colorizeIntensity: Float get() = s.colorizeIntensity
     val colorizeMaxPixels: Long get() = s.colorizeMaxPixels
     val upscaleEnabled: Boolean get() = s.upscaleEnabled
@@ -284,6 +286,7 @@ object AiConfig {
         colorizeUseSam = p.colorizeUseSam.get(),
         colorizeModelType = p.colorizeModelType.get(),
         colorizeAutoCover = p.colorizeAutoCover.get(),
+        colorizeDirectMode = p.colorizeDirectMode.get(),
         colorizeIntensity = p.colorizeIntensity.get() / 100f,
         colorizeMaxPixels = p.colorizeMaxMegapixels.get() * 1_000_000L,
         upscaleEnabled = p.upscaleEnabled.get(),
