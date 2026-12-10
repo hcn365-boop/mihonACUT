@@ -35,6 +35,8 @@ object CoverStore {
     private const val DIR = "colorizer/covers"
     private const val ENCODER_FILE = "colorunet_ref_encoder.onnx"
     private const val REF_COLORIZER_FILE = "colorunet_ref_colorizer.onnx"
+    private const val NULL_TOKENS_FILE = "colorunet_null_tokens.bin"
+    const val NULL_TOKENS_BYTES = 64L * 256 * 4
     private const val REF_SIDE = 256
     private const val FLAG_MANUAL = 1
     private const val HEADER_BYTES = 2 * 4
@@ -55,6 +57,26 @@ object CoverStore {
 
     fun refColorizerFile(context: Context): File = File(File(context.filesDir, "colorizer"), REF_COLORIZER_FILE)
 
+    fun nullTokensFile(context: Context): File = File(File(context.filesDir, "colorizer"), NULL_TOKENS_FILE)
+
+    @Volatile
+    private var nullTokensCache: Pair<Long, CoverTokens>? = null
+
+    /**
+     * The model's "no cover" tokens with brake 1: this is how the cover colorizer must run when a manga has no cover
+     * (it turns on the model's purple/cool-tint fix). Null when the file is missing.
+     */
+    private fun nullTokens(context: Context): CoverTokens? {
+        val f = nullTokensFile(context)
+        if (f.length() != NULL_TOKENS_BYTES) return null
+        val stamp = f.lastModified()
+        nullTokensCache?.let { if (it.first == stamp) return it.second }
+        val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
+        val tokens = FloatArray(CoverTokens.TOKEN_COUNT * CoverTokens.TOKEN_DIM)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(tokens)
+        return CoverTokens(tokens, 1f).also { nullTokensCache = stamp to it }
+    }
+
     /** Both files needed for covers are installed. */
     fun filesReady(context: Context): Boolean =
         encoderFile(context).length() > 0 && refColorizerFile(context).length() > 0
@@ -73,15 +95,19 @@ object CoverStore {
 
     /** The cover to colorize with, or null when this manga has none or the cover files are not installed. */
     fun active(context: Context, mangaId: Long): CoverTokens? {
-        if (mangaId < 0 || !filesReady(context)) return null
-        return load(context, mangaId)
+        if (refColorizerFile(context).length() == 0L) return null
+        if (mangaId >= 0) load(context, mangaId)?.let { return it }
+        return nullTokens(context)
     }
 
     /** Short text for cache names: changes when the cover changes. Empty when no cover is in use. */
     fun stamp(context: Context, mangaId: Long): String {
-        if (mangaId < 0 || !filesReady(context)) return "_nc"
-        val f = file(context, mangaId)
-        return if (f.isFile) "_cv${f.lastModified()}" else "_nc"
+        if (refColorizerFile(context).length() == 0L) return "_nc"
+        if (mangaId >= 0) {
+            val f = file(context, mangaId)
+            if (f.isFile) return "_cv${f.lastModified()}"
+        }
+        return if (nullTokensFile(context).length() == NULL_TOKENS_BYTES) "_nt" else "_nc"
     }
 
     private fun load(context: Context, mangaId: Long): CoverTokens? {
