@@ -119,7 +119,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     if (enabled) {
         IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
-        IntSlider("Hue shift", prefs.colorizeHueShift, -180..180) { if (it > 0) "+$it°" else "$it°" }
+        SteppedIntSlider("Sharpness & color boost", prefs.colorizeHueShift, step = 20, range = 0..18) { "$it" }
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
         CheckboxItem(
             label = stringResource(MR.strings.ai_colorize_saturation_enabled),
@@ -200,6 +200,25 @@ private fun IntSlider(label: String, pref: Preference<Int>, range: IntRange, tex
         valueRange = range,
         valueString = text(value),
         onChange = { pref.set(it) },
+    )
+}
+
+@Composable
+private fun SteppedIntSlider(
+    label: String,
+    pref: Preference<Int>,
+    step: Int,
+    range: IntRange,
+    text: (Int) -> String,
+) {
+    val value by pref.collectAsState()
+    val steps = (value / step).coerceIn(range)
+    SliderItem(
+        label = label,
+        value = steps,
+        valueRange = range,
+        valueString = text(steps * step),
+        onChange = { pref.set(it * step) },
     )
 }
 
