@@ -6,12 +6,17 @@ import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
 import android.os.SystemClock
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 import logcat.LogPriority
 import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Core
 import org.opencv.core.CvType
+import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import tachiyomi.core.common.util.system.logcat
@@ -31,12 +36,15 @@ class CoverTokens(val tokens: FloatArray, val brake: Float) {
 /**
  * Runs PianoNic/ColorUNet-Manga-61M on a page.
  *
- * The page is shrunk to about [LONG_SIDE] px on its long side (sides are multiples of 32) and that small
- * grayscale page is given to the model both as `gray` and as `small`, so the answer comes back at the small size.
- * Painting it on the real page is done by [ChromaRenderer], like for the other model.
+ * Two ways to use it:
+ * - [predict] (fast): the page is shrunk to about [LONG_SIDE] px on its long side (sides are multiples of 32) and that
+ *   small grayscale page is given to the model both as `gray` and as `small`, so the answer comes back at the small
+ *   size. Painting it on the real page is done by [ChromaRenderer], like for the other model.
+ * - [colorizeDirect] (slow, exact): the whole page is `gray`, the shrunk page is `small`, and the model returns the
+ *   full-size color page, as in the model's own Python / web pipeline.
  *
  * Two kinds of model file work here: the plain colorizer (inputs gray, small) and the cover colorizer
- * (inputs gray, small, tokens, brake), which needs [cover] to be set before [predict].
+ * (inputs gray, small, tokens, brake), which needs [cover] to be set before running.
  *
  * Not thread safe: call it from one coroutine at a time.
  */
@@ -83,7 +91,10 @@ class ColorUNetColorizer(
             small.get(0, 0, pixels)
             m.free(small)
 
-            val planar = run(pixels, w, h, pixels, w, h)
+            val buffer = FloatBuffer.wrap(pixels)
+            val planar = run(buffer, w, h, buffer, w, h) { out ->
+                FloatArray(3 * w * h).also { out.get(it) }
+            }
             val plane = w * h
             val rgb = FloatArray(3 * plane)
             for (i in 0 until plane) {
@@ -101,13 +112,9 @@ class ColorUNetColorizer(
     override fun render(input: Bitmap, chroma: MangaColorizer.Chroma, intensity: Float): Bitmap =
         ChromaRenderer.render(input, chroma, intensity)
 
-    override fun close() {
-        session.close()
-    }
-
     /**
      * Full-resolution mode: the model gets the whole page as `gray` and the shrunk page as `small`, and returns the
-     * merged color page at full size (the same as the model's own Python/web pipeline).
+     * merged color page at full size. Null when the page is too big for it.
      */
     override fun colorizeDirect(input: Bitmap): Bitmap? {
         val startMs = SystemClock.elapsedRealtime()
@@ -129,21 +136,22 @@ class ColorUNetColorizer(
             m.free(small)
 
             gray8.convertTo(gray8, CvType.CV_32F, 1.0 / 255.0)
-            val grayPixels = FloatArray(width * height)
-            gray8.get(0, 0, grayPixels)
+            // Big buffers live in native memory (not the Java heap, which is limited to a few hundred MB).
+            val grayBuffer = matToNativeBuffer(gray8)
             m.free(gray8)
 
-            val planar = run(grayPixels, width, height, smallPixels, w, h)
             val plane = width * height
-            val planes = ArrayList<org.opencv.core.Mat>(3)
-            for (c in 0 until 3) {
-                val planeMat = m.mat(height, width, CvType.CV_32F)
-                planeMat.put(0, 0, planar.copyOfRange(c * plane, (c + 1) * plane))
-                planes.add(planeMat)
-            }
             val merged = m.mat()
-            org.opencv.core.Core.merge(planes, merged)
-            planes.forEach { m.free(it) }
+            run(grayBuffer, width, height, FloatBuffer.wrap(smallPixels), w, h) { out ->
+                val planes = ArrayList<Mat>(3)
+                for (c in 0 until 3) {
+                    val planeMat = m.mat(height, width, CvType.CV_32F)
+                    copyPlane(out, c * plane, planeMat, width, height)
+                    planes.add(planeMat)
+                }
+                Core.merge(planes, merged)
+                planes.forEach { m.free(it) }
+            }
             val out8 = m.mat()
             merged.convertTo(out8, CvType.CV_8UC3, 255.0)
             m.free(merged)
@@ -151,11 +159,11 @@ class ColorUNetColorizer(
             Imgproc.cvtColor(out8, out, Imgproc.COLOR_RGB2RGBA)
             m.free(out8)
             val alpha = m.mat()
-            org.opencv.core.Core.extractChannel(rgba, alpha, 3)
-            org.opencv.core.Core.insertChannel(alpha, out, 3)
+            Core.extractChannel(rgba, alpha, 3)
+            Core.insertChannel(alpha, out, 3)
             m.free(alpha)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            org.opencv.android.Utils.matToBitmap(out, bitmap)
+            Utils.matToBitmap(out, bitmap)
             logcat(LogPriority.DEBUG) {
                 "[Perf] ColorUNetColorizer.direct(${width}x$height, small=${w}x$h) took ${SystemClock.elapsedRealtime() - startMs}ms"
             }
@@ -163,18 +171,73 @@ class ColorUNetColorizer(
         }
     }
 
-    /** Returns 3 consecutive [gw]x[gh] planes (R, G, B) in [0, 1]. */
-    private fun run(gray: FloatArray, gw: Int, gh: Int, small: FloatArray, sw: Int, sh: Int): FloatArray {
+    override fun close() {
+        session.close()
+    }
+
+    /** Copies a CV_32F Mat into a native FloatBuffer, a few rows at a time (no big Java array). */
+    private fun matToNativeBuffer(mat: Mat): FloatBuffer {
+        val rows = mat.rows()
+        val cols = mat.cols()
+        val buffer = ByteBuffer.allocateDirect(rows * cols * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val chunkRows = max(1, CHUNK_FLOATS / cols)
+        var row = 0
+        while (row < rows) {
+            val n = minOf(chunkRows, rows - row)
+            val part = mat.rowRange(row, row + n)
+            val chunk = FloatArray(n * cols)
+            part.get(0, 0, chunk)
+            part.release()
+            buffer.put(chunk)
+            row += n
+        }
+        buffer.rewind()
+        return buffer
+    }
+
+    /** Copies one plane of the model output ([offset] floats in) into a CV_32F Mat, a few rows at a time. */
+    private fun copyPlane(out: FloatBuffer, offset: Int, dst: Mat, width: Int, height: Int) {
+        val chunkRows = max(1, CHUNK_FLOATS / width)
+        var row = 0
+        while (row < height) {
+            val n = minOf(chunkRows, height - row)
+            val chunk = FloatArray(n * width)
+            out.position(offset + row * width)
+            out.get(chunk)
+            dst.put(row, 0, chunk)
+            row += n
+        }
+    }
+
+    /**
+     * Runs the model. [consume] reads the output (3 planes R, G, B of [gw]x[gh] in [0, 1]) while it is still valid;
+     * the buffer is positioned at its start.
+     */
+    private fun <T> run(
+        gray: FloatBuffer,
+        gw: Int,
+        gh: Int,
+        small: FloatBuffer,
+        sw: Int,
+        sh: Int,
+        consume: (FloatBuffer) -> T,
+    ): T {
         val tensors = ArrayList<OnnxTensor>(4)
         try {
             fun tensor(data: FloatArray, vararg shape: Long): OnnxTensor =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).also { tensors.add(it) }
+
+            fun tensor(data: FloatBuffer, vararg shape: Long): OnnxTensor {
+                data.rewind()
+                return OnnxTensor.createTensor(env, data, shape).also { tensors.add(it) }
+            }
 
             val inputs = HashMap<String, OnnxTensor>()
             inputs["gray"] = tensor(gray, 1, 1, gh.toLong(), gw.toLong())
             inputs["small"] = tensor(small, 1, 1, sh.toLong(), sw.toLong())
             if (usesCover) {
                 val c = checkNotNull(cover) { "This model needs a cover" }
+                logcat(LogPriority.DEBUG) { "[ColorUNet] cover model: brake=${c.brake}, tokensSum=${c.tokens.sum()}" }
                 inputs["tokens"] = tensor(
                     c.tokens,
                     1,
@@ -182,7 +245,14 @@ class ColorUNetColorizer(
                     CoverTokens.TOKEN_DIM.toLong(),
                 )
                 inputs["brake"] = tensor(floatArrayOf(c.brake), 1)
+            } else {
+                logcat(LogPriority.DEBUG) { "[ColorUNet] plain model (no cover input)" }
             }
+            val c = cover
+            ColorDebugLog.write(
+                "run: model inputs=${session.inputNames.sorted()} usesCover=$usesCover gray=${gw}x$gh small=${sw}x$sh " +
+                    "brake=${c?.brake} tokensSum=${c?.tokens?.sum()} tokens[0..3]=${c?.tokens?.take(4)}",
+            )
             return session.run(inputs).use { result ->
                 val output = result[0] as OnnxTensor
                 val expected = longArrayOf(1, 3, gh.toLong(), gw.toLong())
@@ -191,9 +261,9 @@ class ColorUNetColorizer(
                 }
                 val buf = output.floatBuffer
                 buf.rewind()
-                val out = FloatArray(3 * gw * gh)
-                buf.get(out, 0, out.size)
-                out
+                logOutputStats(buf, gw * gh)
+                buf.rewind()
+                consume(buf)
             }
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "ColorUNetColorizer: failed to run model at ${gw}x$gh" }
@@ -203,13 +273,38 @@ class ColorUNetColorizer(
         }
     }
 
+    /** Writes the average color of the model output (a blue cast shows as blue clearly above red). */
+    private fun logOutputStats(buf: FloatBuffer, plane: Int) {
+        try {
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            var n = 0
+            var i = 0
+            while (i < plane) {
+                r += buf.get(i)
+                g += buf.get(plane + i)
+                b += buf.get(2 * plane + i)
+                n++
+                i += 97
+            }
+            if (n > 0) {
+                ColorDebugLog.write(
+                    "output mean RGB = %.3f %.3f %.3f  (blue minus red = %.3f)".format(r / n, g / n, b / n, (b - r) / n),
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     companion object {
         /** Long side of the shrunk page. Smaller (for example 512) is faster and a little less detailed. */
         const val LONG_SIDE = 768
         private const val MULTIPLE = 32
 
         /** Bigger pages are not colored in one full-resolution pass (memory); they use the small prediction. */
-        const val DIRECT_MAX_PIXELS = 16_000_000L
+        const val DIRECT_MAX_PIXELS = 12_000_000L
+        private const val CHUNK_FLOATS = 1 shl 18
 
         fun inferenceSize(srcWidth: Int, srcHeight: Int): Pair<Int, Int> {
             val scale = LONG_SIDE.toDouble() / max(srcWidth, srcHeight).coerceAtLeast(1)
