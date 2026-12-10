@@ -1133,6 +1133,7 @@
     <string name="ai_model_installed_toast">%1$s installed</string>
     <string name="ai_download_failed">Download failed</string>
 
+
 <string name="ai_colorize_model_type">Colorizer model</string>
 <string name="ai_colorize_model_manga_light">Manga Light V6 (default)</string>
 <string name="ai_colorize_model_colorunet">ColorUNet Manga 61M (supports cover)</string>
@@ -1154,7 +1155,13 @@
 <string name="ai_cover_no_page">No page is open</string>
 <string name="ai_colorize_direct_mode">Full-resolution coloring (slower, exact model output, no color extraction)</string>
 <string name="ai_cover_null_tokens">No-cover tokens (null-tokens.bin, fixes the blue/purple cast)</string>
-
+<string name="ai_active_plain">Running now: plain colorizer (no cover effect, no blue-tint fix)</string>
+<string name="ai_active_cover">Running now: cover colorizer with this manga\'s cover</string>
+<string name="ai_active_null">Running now: cover colorizer without cover (blue-tint fix on)</string>
+<string name="ai_colorize_force_fix">Always apply the blue/purple fix (ignore the cover\'s brake)</string>
+<string name="ai_cover_use">Use the cover as color reference (off = fully automatic, no cover)</string>
+    
+    
     
 
     <string name="ai_upscale_enabled">Upscale pages</string>
