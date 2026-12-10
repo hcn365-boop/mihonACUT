@@ -147,7 +147,8 @@ object PageColorizer {
     /** Cache-name part for the ColorUNet model: its cover (or none). Empty for the other model. */
     private fun modelStamp(context: Context): String =
         if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) {
-            "_U" + CoverStore.stamp(context, AiConfig.mangaId) + (if (AiConfig.colorizeDirectMode) "_D" else "")
+            "_U" + CoverStore.stamp(context, AiConfig.mangaId) + (if (AiConfig.colorizeDirectMode) "_D" else "") +
+                (if (AiConfig.colorizeForceFix) "_F" else "")
         } else {
             ""
         }
