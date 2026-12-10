@@ -161,13 +161,16 @@ class ReaderPreferences(
     val invertedColors: Preference<Boolean> = preferenceStore.getBoolean("pref_inverted_colors", false)
 
     // endregion
-    
+
     // region Colorization
 
     val colorizeEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_enabled", false)
 
     val colorizeIntensity: Preference<Int> = preferenceStore.getInt("pref_colorize_intensity", 120)
-        // Boost the color saturation of processed pages
+
+    val colorizeHueShift: Preference<Int> = preferenceStore.getInt("pref_colorize_hue_shift", 0)
+
+    // Boost the color saturation of processed pages
     val colorizeSaturationEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_saturation_enabled", false)
 
     val colorizeSaturation: Preference<Int> = preferenceStore.getInt("pref_colorize_saturation", 130)
@@ -186,10 +189,11 @@ class ReaderPreferences(
     val colorizeUseSam: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_use_sam", false)
 
     val upscaleEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_upscale_enabled", false)
-        
+
     val upscaleNormalizeEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_upscale_normalize", false)
 
     val upscaleNormalizeShortSide: Preference<Int> = preferenceStore.getInt("pref_upscale_normalize_side", 1080)
+
     // Names (without .onnx) of the Anime4K models; empty means not used
     val upscaleRestoreModel: Preference<String> = preferenceStore.getString("pref_upscale_restore_model", "")
 
@@ -233,7 +237,7 @@ class ReaderPreferences(
     val postTranslationInFolder: Preference<Boolean> = preferenceStore.getBoolean("pref_post_translation_in_folder", false)
 
     // region Translation
-    
+
     val translateCollisionPadding: Preference<Int> = preferenceStore.getInt("pref_translate_collision_padding", 130)
 
     val translateAutoLanguage: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_auto_language", false)
@@ -246,7 +250,7 @@ class ReaderPreferences(
 
     fun mangaLanguage(mangaId: Long): Preference<String> =
         preferenceStore.getString("pref_translate_from_manga_$mangaId", "")
-        
+
     fun mangaOverride(mangaId: Long): Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_manga_override_$mangaId", false)
 
@@ -296,11 +300,13 @@ class ReaderPreferences(
     val translateMaxWaitSeconds: Preference<Int> = preferenceStore.getInt("pref_translate_max_wait_s", 8)
 
     val translatePreloadCount: Preference<Int> = preferenceStore.getInt("pref_translate_preload", 3)
-        // Remove bubbles that contain certain words (separated by commas)
+
+    // Remove bubbles that contain certain words (separated by commas)
     val translateFilterWordsEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_filter_words_enabled", false)
 
     val translateFilterWords: Preference<String> = preferenceStore.getString("pref_translate_filter_words", "")
-        // Words the "few different letters" filter must keep, such as is, or, i (separated by commas)
+
+    // Words the "few different letters" filter must keep, such as is, or, i (separated by commas)
     val translateLatinKeepWords: Preference<String> = preferenceStore.getString("pref_translate_latin_keep_words", "")
 
     // Also keep the common short English words (I, is, or, the, you, her...)
@@ -447,12 +453,12 @@ class ReaderPreferences(
         const val WEBTOON_PADDING_MAX = 25
 
         const val MILLI_CONVERSION = 100
-        
+
         const val COLORIZE_MODEL_URL = "https://huggingface.co/sharky172/manga-light-colorizer/resolve/" +
             "2fb022c4ce55632b7671a1df306f63984928e36a/models/v6_generator.onnx"
 
         const val UPSCALE_MODELS_BASE_URL = "https://github.com/kato-megumi/anime4kOnnx/raw/master/anime4kOnnx"
-        
+
         val TapZones = listOf(
             MR.strings.label_default,
             MR.strings.l_nav,
