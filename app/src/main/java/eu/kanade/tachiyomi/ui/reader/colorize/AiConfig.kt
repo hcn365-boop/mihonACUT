@@ -55,6 +55,8 @@ class AiSnapshot(
     val colorizeUseSam: Boolean = true,
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
+    /** Hue rotation in degrees (-180..180); 0 leaves model hues unchanged. */
+    val colorizeHueShift: Float = 0f,
     val colorizeMaxPixels: Long = 12_000_000L,
     val upscaleEnabled: Boolean = false,
     val upscaleRestoreModel: String = "",
@@ -124,6 +126,7 @@ object AiConfig {
     val colorizeEnabled: Boolean get() = s.colorizeEnabled
     val colorizeUseSam: Boolean get() = s.colorizeUseSam
     val colorizeIntensity: Float get() = s.colorizeIntensity
+    val colorizeHueShift: Float get() = s.colorizeHueShift
     val colorizeMaxPixels: Long get() = s.colorizeMaxPixels
     val upscaleEnabled: Boolean get() = s.upscaleEnabled
     val upscaleRestoreModel: String get() = s.upscaleRestoreModel
@@ -278,6 +281,7 @@ object AiConfig {
         colorizeEnabled = p.colorizeEnabled.get(),
         colorizeUseSam = p.colorizeUseSam.get(),
         colorizeIntensity = p.colorizeIntensity.get() / 100f,
+        colorizeHueShift = p.colorizeHueShift.get().coerceIn(-180, 180).toFloat(),
         colorizeMaxPixels = p.colorizeMaxMegapixels.get() * 1_000_000L,
         upscaleEnabled = p.upscaleEnabled.get(),
         upscaleRestoreModel = p.upscaleRestoreModel.get(),
