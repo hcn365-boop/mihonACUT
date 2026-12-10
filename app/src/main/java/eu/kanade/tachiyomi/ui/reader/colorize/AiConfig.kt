@@ -55,10 +55,11 @@ class AiSnapshot(
     val colorizeUseSam: Boolean = true,
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
-    /** Hue rotation in degrees (-180..180); 0 leaves model hues unchanged. */
+    /** Pre-colorize sharpness & color boost slider value (0..360); 0 leaves input unchanged. */
     val colorizeHueShift: Float = 0f,
     val colorizeMaxPixels: Long = 12_000_000L,
     val upscaleEnabled: Boolean = false,
+    val restoreModelActive: Boolean = false,
     val upscaleRestoreModel: String = "",
     val upscaleMainModel: String = "",
     val upscaleFinalPassEnabled: Boolean = false,
@@ -129,6 +130,7 @@ object AiConfig {
     val colorizeHueShift: Float get() = s.colorizeHueShift
     val colorizeMaxPixels: Long get() = s.colorizeMaxPixels
     val upscaleEnabled: Boolean get() = s.upscaleEnabled
+    val restoreModelActive: Boolean get() = s.restoreModelActive
     val upscaleRestoreModel: String get() = s.upscaleRestoreModel
     val upscaleMainModel: String get() = s.upscaleMainModel
     val upscaleFinalPassEnabled: Boolean get() = s.upscaleFinalPassEnabled
@@ -277,38 +279,43 @@ object AiConfig {
         sourceLang: String? = null,
         forceTranslate: Boolean? = null,
         mangaId: Long? = null,
-    ): AiSnapshot = AiSnapshot(
-        colorizeEnabled = p.colorizeEnabled.get(),
-        colorizeUseSam = p.colorizeUseSam.get(),
-        colorizeIntensity = p.colorizeIntensity.get() / 100f,
-        colorizeHueShift = p.colorizeHueShift.get().coerceIn(-180, 180).toFloat(),
-        colorizeMaxPixels = p.colorizeMaxMegapixels.get() * 1_000_000L,
-        upscaleEnabled = p.upscaleEnabled.get(),
-        upscaleRestoreModel = p.upscaleRestoreModel.get(),
-        upscaleMainModel = p.upscaleMainModel.get(),
-        upscaleFinalPassEnabled = p.upscaleFinalPassEnabled.get(),
-        upscaleFinalPassKeepSize = p.upscaleFinalPassKeepSize.get(),
-        upscaleFinalPassMaxPixels = p.upscaleFinalPassMaxMegapixels.get() * 1_000_000L,
-        upscaleMaxPixels = p.upscaleMaxMegapixels.get() * 1_000_000L,
-        upscaleMaxOutputPixels = p.upscaleMaxOutputMegapixels.get() * 1_000_000L,
-        upscaleNormalizeEnabled = p.upscaleNormalizeEnabled.get(),
-        upscaleNormalizeSide = p.upscaleNormalizeShortSide.get(),
-        memoryBudgetBytes = p.aiMemoryBudgetMb.get() * 1024L * 1024,
-        cacheBytes = p.aiCacheSizeMb.get() * 1024L * 1024,
-        pagePreload = p.pagePreloadCount.get(),
-        colorizePreload = p.colorizePreloadCount.get(),
-        upscalePreload = p.upscalePreloadCount.get(),
-        colorizeAcceleration = Acceleration.fromName(p.colorizeAcceleration.get()),
-        upscaleAcceleration = Acceleration.fromName(p.upscaleAcceleration.get()),
-        aiThreads = p.aiThreads.get(),
-        translation = buildTranslation(p),
-        translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
-        saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
-        mangaTitle = mangaTitle,
-        mangaSourceLang = sourceLang,
-        forceTranslate = forceTranslate,
-        mangaId = mangaId,
-    )
+    ): AiSnapshot {
+        val upscaleOn = p.upscaleEnabled.get()
+        val restoreModel = p.upscaleRestoreModel.get()
+        return AiSnapshot(
+            colorizeEnabled = p.colorizeEnabled.get(),
+            colorizeUseSam = p.colorizeUseSam.get(),
+            colorizeIntensity = p.colorizeIntensity.get() / 100f,
+            colorizeHueShift = p.colorizeHueShift.get().coerceIn(0, 360).toFloat(),
+            colorizeMaxPixels = p.colorizeMaxMegapixels.get() * 1_000_000L,
+            upscaleEnabled = upscaleOn,
+            restoreModelActive = upscaleOn && restoreModel.isNotEmpty(),
+            upscaleRestoreModel = restoreModel,
+            upscaleMainModel = p.upscaleMainModel.get(),
+            upscaleFinalPassEnabled = p.upscaleFinalPassEnabled.get(),
+            upscaleFinalPassKeepSize = p.upscaleFinalPassKeepSize.get(),
+            upscaleFinalPassMaxPixels = p.upscaleFinalPassMaxMegapixels.get() * 1_000_000L,
+            upscaleMaxPixels = p.upscaleMaxMegapixels.get() * 1_000_000L,
+            upscaleMaxOutputPixels = p.upscaleMaxOutputMegapixels.get() * 1_000_000L,
+            upscaleNormalizeEnabled = p.upscaleNormalizeEnabled.get(),
+            upscaleNormalizeSide = p.upscaleNormalizeShortSide.get(),
+            memoryBudgetBytes = p.aiMemoryBudgetMb.get() * 1024L * 1024,
+            cacheBytes = p.aiCacheSizeMb.get() * 1024L * 1024,
+            pagePreload = p.pagePreloadCount.get(),
+            colorizePreload = p.colorizePreloadCount.get(),
+            upscalePreload = p.upscalePreloadCount.get(),
+            colorizeAcceleration = Acceleration.fromName(p.colorizeAcceleration.get()),
+            upscaleAcceleration = Acceleration.fromName(p.upscaleAcceleration.get()),
+            aiThreads = p.aiThreads.get(),
+            translation = buildTranslation(p),
+            translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
+            saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
+            mangaTitle = mangaTitle,
+            mangaSourceLang = sourceLang,
+            forceTranslate = forceTranslate,
+            mangaId = mangaId,
+        )
+    }
 
     /** The translation settings of any set of settings (real-time, one manga's, or batch). Null when off. */
     fun translationFor(p: AiPrefs): TranslationConfig? = buildTranslation(p)
