@@ -119,6 +119,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     if (enabled) {
         IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
+        IntSlider("Hue shift", prefs.colorizeHueShift, -180..180) { if (it > 0) "+$it°" else "$it°" }
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
         CheckboxItem(
             label = stringResource(MR.strings.ai_colorize_saturation_enabled),
