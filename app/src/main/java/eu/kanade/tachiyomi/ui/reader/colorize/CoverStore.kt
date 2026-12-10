@@ -96,14 +96,19 @@ object CoverStore {
     /** The cover to colorize with, or null when this manga has none or the cover files are not installed. */
     fun active(context: Context, mangaId: Long): CoverTokens? {
         if (refColorizerFile(context).length() == 0L) return null
-        if (mangaId >= 0) load(context, mangaId)?.let { return it }
+        if (mangaId >= 0 && AiConfig.colorizeUseCover) {
+            load(context, mangaId)?.let { cover ->
+                // brake 0 switches the blue/purple fix off; optionally keep it on whatever the cover says
+                return if (AiConfig.colorizeForceFix && cover.brake < 1f) CoverTokens(cover.tokens, 1f) else cover
+            }
+        }
         return nullTokens(context)
     }
 
     /** Short text for cache names: changes when the cover changes. Empty when no cover is in use. */
     fun stamp(context: Context, mangaId: Long): String {
         if (refColorizerFile(context).length() == 0L) return "_nc"
-        if (mangaId >= 0) {
+        if (mangaId >= 0 && AiConfig.colorizeUseCover) {
             val f = file(context, mangaId)
             if (f.isFile) return "_cv${f.lastModified()}"
         }
@@ -159,6 +164,7 @@ object CoverStore {
     suspend fun maybeAuto(context: Context, mangaId: Long, page: Bitmap) {
         if (mangaId < 0 || page.height <= page.width) return
         if (AiConfig.colorizeModelType != ColorizeModelType.COLORUNET || !AiConfig.colorizeAutoCover) return
+        if (!AiConfig.colorizeUseCover) return
         if (!filesReady(context) || state(context, mangaId) != State.NONE) return
         autoMutex.withLock {
             if (state(context, mangaId) != State.NONE) return
