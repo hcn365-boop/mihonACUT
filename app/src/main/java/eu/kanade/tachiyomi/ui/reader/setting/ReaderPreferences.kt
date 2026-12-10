@@ -467,7 +467,7 @@ class ReaderPreferences(
 
         private const val COLORUNET_BASE_URL =
             "https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/main/onnx/"
-        const val COLORUNET_MODEL_URL = COLORUNET_BASE_URL + "colorizer-fp16.onnx"
+        const val COLORUNET_MODEL_URL = COLORUNET_BASE_URL + "colorizer-fp32.onnx"
         const val COLORUNET_REF_MODEL_URL = COLORUNET_BASE_URL + "colorizer-ref-fp16.onnx"
         const val COLORUNET_ENCODER_URL = COLORUNET_BASE_URL + "ref-encoder-fp16.onnx"
 
