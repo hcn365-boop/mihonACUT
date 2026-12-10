@@ -321,7 +321,6 @@ object PageColorizer {
 
             val flightId = finalName ?: baseName
             if (display) {
-                // A prefetch is already working on this exact page: wait for it, then reuse its cached results.
                 prefetchInFlight[flightId]?.let { pending ->
                     logStep("waitPrefetch(hash=$imageHash)") { pending.await() }
                 }
@@ -343,7 +342,6 @@ object PageColorizer {
                 }
             }
 
-            // 1. Upscale/shrink first (on uncolored page), keeping Bitmap in memory when needed downstream.
             val upscaledBitmap: Bitmap? = if (doUpscale || doShrink || wantFinal) {
                 logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, final=$wantFinal)") {
                     upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal)
@@ -357,7 +355,6 @@ object PageColorizer {
             var retainedBitmapForCaller: Bitmap? = null
 
             try {
-                // Helper to obtain a Bitmap for OCR/Colorization without re-decoding when upscaledBitmap is already in memory.
                 fun ensureWorkingBitmap(stepName: String): Bitmap? {
                     if (currentBitmap != null && !currentBitmap!!.isRecycled) return currentBitmap
                     val decoded = logStep(stepName) { decode(bytes) }
@@ -368,7 +365,6 @@ object PageColorizer {
                     return decoded
                 }
 
-                // 2. OCR & Translation (starts in parallel without blocking colorization).
                 val translationDeferred = if (translationConfig != null && display) {
                     async {
                         logStep("2.translateNow(hash=$imageHash, mode=${translationConfig.ocrMode})") {
@@ -447,7 +443,6 @@ object PageColorizer {
                     null
                 }
 
-                // 3. Colorize immediately without waiting for translation.
                 var coloredBytes: ByteArray? = null
                 var coloredBitmap: Bitmap? = null
                 if (doColor) {
@@ -482,7 +477,6 @@ object PageColorizer {
                         return@coroutineScope RunOutcome(src?.let { DisplayResult.Source(it) })
                     }
 
-                    // Apply translation after colorization finishes (awaits only if translation is still running).
                     val translatedPage = logStep("4.awaitTranslation(hash=$imageHash)") {
                         translationDeferred.await()
                     }
@@ -554,7 +548,6 @@ object PageColorizer {
         }
     }
 
-    /** Step 1: Upscale/refine uncolored image before OCR and colorization, returning Bitmap directly. */
     private suspend fun upscaleFirstBitmap(
         context: Context,
         bytes: ByteArray,
@@ -641,7 +634,10 @@ object PageColorizer {
 
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
-    /** Step 3: Colorize (and apply hue shift + saturation + default colorize overlay filter) without waiting for translation. */
+    /**
+     * Step 3: Edit input image before colorization when hueShift != 0f, then run predict + render
+     * (and apply saturation + default colorize overlay filter) without waiting for translation.
+     */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
         sourceBitmap: Bitmap,
@@ -677,46 +673,52 @@ object PageColorizer {
             logStep("3d.colorizeMutexLock(hash=$imageHash)") {
                 colorizeMutex.withLock {
                     val colorModel = modelFile(context)
-                    val chromaFile = chromaFile(context, imageHash, colorModel)
-                    val engine = logStep("3e.colorizerEngine(hash=$imageHash)") {
-                        colorizerEngine(context, colorModel)
+                    val hueShift = AiConfig.colorizeHueShift
+                    val preEditedBitmap = if (hueShift != 0f) {
+                        logStep("3d2.preEditBeforeColorize(hash=$imageHash, hue=$hueShift)") {
+                            applyPreColorizeAdjustment(sourceBitmap, hueShift)
+                        }
+                    } else {
+                        sourceBitmap
                     }
-                    val chroma = logStep("3f.loadOrPredictChroma(hash=$imageHash)") {
-                        loadChroma(chromaFile) ?: engine.predict(sourceBitmap).also {
-                            logStep("3g.saveChroma(hash=$imageHash)") {
-                                runCatching { saveChroma(context, chromaFile, it) }
+
+                    try {
+                        val chromaFile = chromaFile(context, imageHash, colorModel, hueShift)
+                        val engine = logStep("3e.colorizerEngine(hash=$imageHash)") {
+                            colorizerEngine(context, colorModel)
+                        }
+                        val chroma = logStep("3f.loadOrPredictChroma(hash=$imageHash)") {
+                            loadChroma(chromaFile) ?: engine.predict(preEditedBitmap).also {
+                                logStep("3g.saveChroma(hash=$imageHash)") {
+                                    runCatching { saveChroma(context, chromaFile, it) }
+                                }
                             }
                         }
-                    }
-                    var page = logStep("3h.engine.render(hash=$imageHash)") {
-                        engine.render(sourceBitmap, chroma, intensity)
-                    }
-
-                    val hueShift = AiConfig.colorizeHueShift
-                    if (hueShift != 0f) {
-                        val shifted = logStep("3h2.applyHueShift(hash=$imageHash, hue=$hueShift)") {
-                            applyHueShift(page, hueShift)
+                        var page = logStep("3h.engine.render(hash=$imageHash)") {
+                            engine.render(preEditedBitmap, chroma, intensity)
                         }
-                        if (shifted !== page && !page.isRecycled) page.recycle()
-                        page = shifted
-                    }
 
-                    val saturation = AiConfig.saturation
-                    if (saturation != 1f) {
-                        val saturated = logStep("3i.applySaturation(hash=$imageHash, sat=$saturation)") {
-                            applySaturation(page, saturation)
+                        val saturation = AiConfig.saturation
+                        if (saturation != 1f) {
+                            val saturated = logStep("3i.applySaturation(hash=$imageHash, sat=$saturation)") {
+                                applySaturation(page, saturation)
+                            }
+                            if (saturated !== page && !page.isRecycled) page.recycle()
+                            page = saturated
                         }
-                        if (saturated !== page && !page.isRecycled) page.recycle()
-                        page = saturated
-                    }
 
-                    val filtered = logStep("3i2.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
-                        applyColorizeDefaultOverlayFilter(page)
-                    }
-                    if (filtered !== page && !page.isRecycled) page.recycle()
-                    page = filtered
+                        val filtered = logStep("3i2.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
+                            applyColorizeDefaultOverlayFilter(page)
+                        }
+                        if (filtered !== page && !page.isRecycled) page.recycle()
+                        page = filtered
 
-                    page
+                        page
+                    } finally {
+                        if (preEditedBitmap !== sourceBitmap && !preEditedBitmap.isRecycled) {
+                            preEditedBitmap.recycle()
+                        }
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -761,7 +763,8 @@ object PageColorizer {
         return restored
     }
 
-    private fun applyHueShift(bitmap: Bitmap, degrees: Float): Bitmap {
+    /** Adjusts the input bitmap before predict/render using hue shift and a subtle chroma boost so neutral grays pick up tint. */
+    private fun applyPreColorizeAdjustment(bitmap: Bitmap, degrees: Float): Bitmap {
         val width = bitmap.width
         val height = bitmap.height
         val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
@@ -780,8 +783,12 @@ object PageColorizer {
                 val alpha = pixel ushr 24
                 if (alpha == 0) continue
                 Color.colorToHSV(pixel, hsv)
-                if (hsv[1] > 0.001f) {
-                    hsv[0] = (hsv[0] + shift) % 360f
+                if (hsv[2] > 0.02f) {
+                    val baseHue = if (hsv[1] > 0.001f) hsv[0] else 0f
+                    hsv[0] = (baseHue + shift) % 360f
+                    if (hsv[1] < 0.15f) {
+                        hsv[1] = 0.15f
+                    }
                     band[i] = Color.HSVToColor(alpha, hsv)
                 }
             }
@@ -854,7 +861,6 @@ object PageColorizer {
             val cacheTarget = cacheFile(appContext, finalName)
 
             if (retainBitmapForDisplay && !result.isRecycled) {
-                // The caller keeps showing this bitmap, so the cache write happens in the background.
                 ioScope.launch {
                     runCatching {
                         if (!result.isRecycled) {
@@ -870,8 +876,6 @@ object PageColorizer {
                 )
             }
 
-            // Background work: encode once, save it, and hand the same bytes back. (The bitmap is recycled below,
-            // so it must not be encoded from another coroutine.)
             val encoded = logStep("5c.encodeTranslated") { encode(result, hasAlpha, "drawTranslation") }
             runCatching { saveCachedPage(cacheTarget, encoded) }
             return RunOutcome(DisplayResult.Source(Buffer().write(encoded)))
@@ -897,7 +901,8 @@ object PageColorizer {
         if (pixels > AiConfig.colorizeMaxPixels) return
         if (estimateBytes(pixels, true, false, 1) > AiConfig.memoryBudgetBytes) return
         val imageHash = hash(bytes)
-        val chromaFile = chromaFile(context, imageHash, model)
+        val hueShift = AiConfig.colorizeHueShift
+        val chromaFile = chromaFile(context, imageHash, model, hueShift)
         if (chromaFile.isFile) return
         val original = logStep("warmChroma.decode(hash=$imageHash)") { decode(bytes) } ?: return
         try {
@@ -905,11 +910,22 @@ object PageColorizer {
             prefetchChromaMutex.withLock {
                 colorizeMutex.withLock {
                     if (!chromaFile.isFile) {
-                        val chroma = logStep("warmChroma.predict(hash=$imageHash)") {
-                            colorizerEngine(context, model).predict(original)
+                        val preEdited = if (hueShift != 0f) {
+                            applyPreColorizeAdjustment(original, hueShift)
+                        } else {
+                            original
                         }
-                        logStep("warmChroma.save(hash=$imageHash)") {
-                            saveChroma(context, chromaFile, chroma)
+                        try {
+                            val chroma = logStep("warmChroma.predict(hash=$imageHash)") {
+                                colorizerEngine(context, model).predict(preEdited)
+                            }
+                            logStep("warmChroma.save(hash=$imageHash)") {
+                                saveChroma(context, chromaFile, chroma)
+                            }
+                        } finally {
+                            if (preEdited !== original && !preEdited.isRecycled) {
+                                preEdited.recycle()
+                            }
                         }
                     }
                 }
@@ -928,7 +944,6 @@ object PageColorizer {
 
     private fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 
-    /** True if any pixel of [bitmap] is not fully opaque. Scans in bands so it needs little memory. */
     private fun hasTransparentPixels(bitmap: Bitmap): Boolean {
         if (!bitmap.hasAlpha()) return false
         return try {
@@ -947,14 +962,12 @@ object PageColorizer {
             }
             false
         } catch (e: Throwable) {
-            true // when unsure, keep the lossless format
+            true
         }
     }
 
     private fun encode(bitmap: Bitmap, hasAlpha: Boolean, tag: String = "encode"): ByteArray {
         val startMs = SystemClock.elapsedRealtime()
-        // PNG only when some pixel is really transparent. Bitmaps made with Bitmap.createBitmap() are flagged
-        // hasAlpha even when fully opaque, and PNG of a full page costs ~2.4 s and ~5 MB versus a fraction of that for JPEG.
         val format = if (hasAlpha && hasTransparentPixels(bitmap)) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         val output = ByteArrayOutputStream()
         bitmap.compress(format, JPEG_QUALITY, output)
@@ -1070,8 +1083,13 @@ object PageColorizer {
         trimCache(dir, AiConfig.cacheBytes)
     }
 
-    private fun chromaFile(context: Context, imageHash: String, model: File): File =
-        File(File(context.cacheDir, CHROMA_CACHE_DIR), imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + "_v2")
+    private fun chromaFile(context: Context, imageHash: String, model: File, hueShift: Float = 0f): File {
+        val hueSuffix = if (hueShift == 0f) "" else "_h${hueShift.roundToInt()}"
+        return File(
+            File(context.cacheDir, CHROMA_CACHE_DIR),
+            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + hueSuffix + "_v2",
+        )
+    }
 
     private fun loadChroma(file: File): MangaColorizer.Chroma? {
         if (!file.isFile) return null
