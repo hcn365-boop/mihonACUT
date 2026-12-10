@@ -102,7 +102,8 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
 
     val lightInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORIZER) }
     val unetInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORUNET) }
-    val coverFilesInstalled = remember(tick) { CoverStore.filesReady(context) }
+    val coverEncoderInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COVER_ENCODER) }
+    val coverColorizerInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORUNET_REF) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -187,20 +188,26 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         // Cover (color reference)
         CheckboxItem(label = stringResource(MR.strings.ai_cover_auto), pref = prefs.colorizeAutoCover)
         ModelRow(
-            title = stringResource(MR.strings.ai_cover_files),
-            installed = coverFilesInstalled,
+            title = stringResource(MR.strings.ai_cover_encoder),
+            installed = coverEncoderInstalled,
             status = status,
-            onDownload = {
-                download(
-                    listOf(
-                        ModelKind.COVER_ENCODER to prefs.colorUnetEncoderUrl.get(),
-                        ModelKind.COLORUNET_REF to prefs.colorUnetRefModelUrl.get(),
-                    ),
-                )
+            onDownload = { download(listOf(ModelKind.COVER_ENCODER to prefs.colorUnetEncoderUrl.get())) },
+            onImport = {
+                importKind = ModelKind.COVER_ENCODER
+                importLauncher.launch(arrayOf("*/*"))
             },
-            onImport = null,
         )
         UrlField(stringResource(MR.strings.ai_cover_encoder_url), prefs.colorUnetEncoderUrl)
+        ModelRow(
+            title = stringResource(MR.strings.ai_cover_colorizer),
+            installed = coverColorizerInstalled,
+            status = status,
+            onDownload = { download(listOf(ModelKind.COLORUNET_REF to prefs.colorUnetRefModelUrl.get())) },
+            onImport = {
+                importKind = ModelKind.COLORUNET_REF
+                importLauncher.launch(arrayOf("*/*"))
+            },
+        )
         UrlField(stringResource(MR.strings.ai_cover_colorizer_url), prefs.colorUnetRefModelUrl)
 
         val mangaId = MangaTranslationContext.mangaId
