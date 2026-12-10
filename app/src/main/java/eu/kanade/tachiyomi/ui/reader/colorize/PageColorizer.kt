@@ -960,12 +960,25 @@ object PageColorizer {
     @Volatile
     private var acceleratorFailed = false
 
+    @Volatile
+    private var lastEngineSelection = ""
+
     private fun colorizerEngine(context: Context, model: File): ColorEngine {
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.colorizeAcceleration
         if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) {
             // With a cover the cover colorizer runs; without one the plain colorizer.
             val cover = CoverStore.active(context, AiConfig.mangaId)
             val file = if (cover != null) CoverStore.refColorizerFile(context) else model
+            ColorDebugLog.init(context)
+            val selection = "engine: manga=${AiConfig.mangaId} file=${file.name}(${file.length()}) " +
+                "coverState=${CoverStore.state(context, AiConfig.mangaId)} usingTokens=${cover != null} " +
+                "refFile=${CoverStore.refColorizerFile(context).length()} " +
+                "nullTokens=${CoverStore.nullTokensFile(context).length()} " +
+                "encoder=${CoverStore.encoderFile(context).length()} direct=${AiConfig.colorizeDirectMode}"
+            if (selection != lastEngineSelection) {
+                lastEngineSelection = selection
+                ColorDebugLog.write(selection)
+            }
             val unetKey = "${file.absolutePath}_${acceleration}/${AiConfig.aiThreads}_${file.lastModified()}"
             val engine = colorizerManager.getOrPut(unetKey) {
                 logcat(LogPriority.DEBUG) { "[Perf] Creating ColorUNetColorizer engine (${file.name}, $acceleration)" }
