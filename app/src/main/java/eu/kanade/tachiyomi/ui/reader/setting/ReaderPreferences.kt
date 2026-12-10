@@ -191,6 +191,12 @@ class ReaderPreferences(
     // ColorUNet: color the page at full resolution in one pass instead of predicting small and extracting the colors
     val colorizeDirectMode: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_direct_mode", false)
 
+    // ColorUNet: always apply the model's blue/purple fix, even when a cover says its purple is real (brake 0)
+    val colorizeForceFix: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_force_fix", true)
+
+    // ColorUNet: use the manga's cover as color reference. Off = automatic coloring without any cover.
+    val colorizeUseCover: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_use_cover", true)
+
     val colorUnetModelUrl: Preference<String> = preferenceStore.getString("pref_colorunet_model_url", COLORUNET_MODEL_URL)
 
     val colorUnetRefModelUrl: Preference<String> =
