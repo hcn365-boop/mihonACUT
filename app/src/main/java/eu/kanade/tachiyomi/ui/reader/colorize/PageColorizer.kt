@@ -26,6 +26,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -635,8 +636,8 @@ object PageColorizer {
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
     /**
-     * Step 3: Edit input image before colorization when hueShift != 0f, then run predict + render
-     * (and apply saturation + default colorize overlay filter) without waiting for translation.
+     * Step 3: Apply luminance-aware gray filter before colorization when scaleValue != 0f,
+     * then run predict + render + saturation + default overlay filter.
      */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
@@ -673,17 +674,17 @@ object PageColorizer {
             logStep("3d.colorizeMutexLock(hash=$imageHash)") {
                 colorizeMutex.withLock {
                     val colorModel = modelFile(context)
-                    val hueShift = AiConfig.colorizeHueShift
-                    val preEditedBitmap = if (hueShift != 0f) {
-                        logStep("3d2.preEditBeforeColorize(hash=$imageHash, hue=$hueShift)") {
-                            applyPreColorizeAdjustment(sourceBitmap, hueShift)
+                    val scaleParam = AiConfig.colorizeHueShift
+                    val preEditedBitmap = if (scaleParam != 0f) {
+                        logStep("3d2.preEditGrayByLuminance(hash=$imageHash, scale=$scaleParam)") {
+                            applyLuminanceGrayFilterBeforeColorize(sourceBitmap, scaleParam)
                         }
                     } else {
                         sourceBitmap
                     }
 
                     try {
-                        val chromaFile = chromaFile(context, imageHash, colorModel, hueShift)
+                        val chromaFile = chromaFile(context, imageHash, colorModel, scaleParam)
                         val engine = logStep("3e.colorizerEngine(hash=$imageHash)") {
                             colorizerEngine(context, colorModel)
                         }
@@ -740,6 +741,53 @@ object PageColorizer {
         return ColorizeResult(processed, encoded)
     }
 
+    /**
+     * Applies a grayscale luminance-weighted filter before colorization.
+     * Near white (high luminance) receives a light effect; dimmer areas (lower luminance)
+     * receive stronger gray adjustment scaled by magnitude up to 180.
+     */
+    private fun applyLuminanceGrayFilterBeforeColorize(bitmap: Bitmap, sliderValue: Float): Bitmap {
+        val width = bitmap.width
+        val height = bitmap.height
+        val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
+        val bandRows = 64
+        val band = IntArray(width * bandRows)
+
+        // Magnitude from slider (-180..180) mapped to [0..1]; sign controls darkening vs lightening on dimmed areas.
+        val magnitude = (abs(sliderValue) / 180f).coerceIn(0f, 1f)
+        val signedStrength = if (sliderValue >= 0f) magnitude else -magnitude
+
+        var y = 0
+        while (y < height) {
+            val rows = minOf(bandRows, height - y)
+            val count = width * rows
+            bitmap.getPixels(band, 0, width, 0, y, width, rows)
+            for (i in 0 until count) {
+                val pixel = band[i]
+                val alpha = pixel ushr 24
+                if (alpha == 0) continue
+
+                val r = ((pixel ushr 16) and 0xFF) / 255f
+                val g = ((pixel ushr 8) and 0xFF) / 255f
+                val b = (pixel and 0xFF) / 255f
+
+                // Rec.601 luminance in [0..1]; dimness increases as luminance drops away from white (1.0).
+                val luma = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
+                val dimness = 1f - luma
+                // Light touch near white, stronger gray modulation as dimness increases.
+                val weight = dimness * dimness * signedStrength
+                val grayTarget = 0.5f
+                val adjustedGray = (luma + (grayTarget - luma) * weight).coerceIn(0f, 1f)
+
+                val outByte = (adjustedGray * 255f).roundToInt().coerceIn(0, 255)
+                band[i] = (alpha shl 24) or (outByte shl 16) or (outByte shl 8) or outByte
+            }
+            output.setPixels(band, 0, width, 0, y, width, rows)
+            y += rows
+        }
+        return output
+    }
+
     private fun capSize(bitmap: Bitmap): Bitmap = PageResizer.fitTo(bitmap, AiConfig.upscaleMaxOutputPixels)
 
     private fun acnetFinalPass(context: Context, page: Bitmap): Bitmap {
@@ -761,41 +809,6 @@ object PageColorizer {
         }
         if (restored !== enlarged && !enlarged.isRecycled) enlarged.recycle()
         return restored
-    }
-
-    /** Adjusts the input bitmap before predict/render using hue shift and a subtle chroma boost so neutral grays pick up tint. */
-    private fun applyPreColorizeAdjustment(bitmap: Bitmap, degrees: Float): Bitmap {
-        val width = bitmap.width
-        val height = bitmap.height
-        val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
-        val bandRows = 64
-        val band = IntArray(width * bandRows)
-        val hsv = FloatArray(3)
-        val shift = ((degrees % 360f) + 360f) % 360f
-
-        var y = 0
-        while (y < height) {
-            val rows = minOf(bandRows, height - y)
-            val count = width * rows
-            bitmap.getPixels(band, 0, width, 0, y, width, rows)
-            for (i in 0 until count) {
-                val pixel = band[i]
-                val alpha = pixel ushr 24
-                if (alpha == 0) continue
-                Color.colorToHSV(pixel, hsv)
-                if (hsv[2] > 0.02f) {
-                    val baseHue = if (hsv[1] > 0.001f) hsv[0] else 0f
-                    hsv[0] = (baseHue + shift) % 360f
-                    if (hsv[1] < 0.15f) {
-                        hsv[1] = 0.15f
-                    }
-                    band[i] = Color.HSVToColor(alpha, hsv)
-                }
-            }
-            output.setPixels(band, 0, width, 0, y, width, rows)
-            y += rows
-        }
-        return output
     }
 
     private fun applySaturation(bitmap: Bitmap, saturation: Float): Bitmap {
@@ -901,8 +914,8 @@ object PageColorizer {
         if (pixels > AiConfig.colorizeMaxPixels) return
         if (estimateBytes(pixels, true, false, 1) > AiConfig.memoryBudgetBytes) return
         val imageHash = hash(bytes)
-        val hueShift = AiConfig.colorizeHueShift
-        val chromaFile = chromaFile(context, imageHash, model, hueShift)
+        val scaleParam = AiConfig.colorizeHueShift
+        val chromaFile = chromaFile(context, imageHash, model, scaleParam)
         if (chromaFile.isFile) return
         val original = logStep("warmChroma.decode(hash=$imageHash)") { decode(bytes) } ?: return
         try {
@@ -910,8 +923,8 @@ object PageColorizer {
             prefetchChromaMutex.withLock {
                 colorizeMutex.withLock {
                     if (!chromaFile.isFile) {
-                        val preEdited = if (hueShift != 0f) {
-                            applyPreColorizeAdjustment(original, hueShift)
+                        val preEdited = if (scaleParam != 0f) {
+                            applyLuminanceGrayFilterBeforeColorize(original, scaleParam)
                         } else {
                             original
                         }
