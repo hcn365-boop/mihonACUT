@@ -54,7 +54,7 @@ internal fun ColumnScope.TranslatePage(viewModel: ReaderSettingsViewModel) {
 }
 
 /**
- * The "separate settings for this manga" box, shown at the top of each AI tab of the reader.
+ * The"separate settings for this manga" box, shown at the top of each AI tab of the reader.
  * @return the settings to show: the manga's own when the box is checked, the general ones otherwise
  */
 @Composable
