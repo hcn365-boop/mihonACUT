@@ -103,6 +103,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     val lightInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORIZER) }
     val unetInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORUNET) }
     val coverEncoderInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COVER_ENCODER) }
+    val nullTokensInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.NULL_TOKENS) }
     val coverColorizerInstalled = remember(tick) { ColorizerModelInstaller.isInstalled(context, ModelKind.COLORUNET_REF) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -185,6 +186,8 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         )
         UrlField(stringResource(MR.strings.ai_colorunet_model_url), prefs.colorUnetModelUrl)
 
+        CheckboxItem(label = stringResource(MR.strings.ai_colorize_direct_mode), pref = prefs.colorizeDirectMode)
+
         // Cover (color reference)
         CheckboxItem(label = stringResource(MR.strings.ai_cover_auto), pref = prefs.colorizeAutoCover)
         ModelRow(
@@ -209,6 +212,19 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
             },
         )
         UrlField(stringResource(MR.strings.ai_cover_colorizer_url), prefs.colorUnetRefModelUrl)
+        ModelRow(
+            title = stringResource(MR.strings.ai_cover_null_tokens),
+            installed = nullTokensInstalled,
+            status = status,
+            onDownload = {
+                val base = prefs.colorUnetRefModelUrl.get().trim().substringBeforeLast('/')
+                download(listOf(ModelKind.NULL_TOKENS to "$base/null-tokens.bin"))
+            },
+            onImport = {
+                importKind = ModelKind.NULL_TOKENS
+                importLauncher.launch(arrayOf("*/*"))
+            },
+        )
 
         val mangaId = MangaTranslationContext.mangaId
         if (mangaId >= 0) {
