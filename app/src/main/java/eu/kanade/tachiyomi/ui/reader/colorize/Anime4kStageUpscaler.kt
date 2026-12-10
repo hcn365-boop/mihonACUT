@@ -39,7 +39,13 @@ interface PageUpscaler : Closeable {
  */
 class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, threads: Int) : PageUpscaler {
 
-    private class Stage(val session: OrtSession, val inputName: String, val half: Boolean, val scale: Int)
+    private class Stage(
+        val modelName: String,
+        val session: OrtSession,
+        val inputName: String,
+        val half: Boolean,
+        val scale: Int,
+    )
 
     private class TileOut(val shape: LongArray, val values: FloatArray)
 
@@ -58,7 +64,9 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
             opened.forEach { it.session.close() }
             throw e
         }
-        scale = stages.fold(1) { total, stage -> total * stage.scale }
+        scale = stages.fold(1) { total, stage ->
+            total * if (stage.modelName in restoreModelNames) 1 else stage.scale
+        }
     }
 
     override fun process(input: Bitmap, maxPixels: Long, maxSide: Int): Bitmap = Mats().use { m ->
@@ -68,7 +76,20 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
         Imgproc.cvtColor(rgba, current, Imgproc.COLOR_RGBA2RGB)
         m.free(rgba)
         for (stage in stages) {
-            val next = runStage(stage, current, m)
+            val inCols = current.cols()
+            val inRows = current.rows()
+            var next = runStage(stage, current, m)
+            if (stage.modelName in restoreModelNames && (next.cols() != inCols || next.rows() != inRows)) {
+                val matched = m.mat()
+                val interpolation = if (next.cols() > inCols || next.rows() > inRows) {
+                    Imgproc.INTER_AREA
+                } else {
+                    Imgproc.INTER_LINEAR
+                }
+                Imgproc.resize(next, matched, Size(inCols.toDouble(), inRows.toDouble()), 0.0, 0.0, interpolation)
+                m.free(next)
+                next = matched
+            }
             m.free(current)
             current = next
         }
@@ -169,6 +190,7 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
     }
 
     private fun openStage(file: File, acceleration: Acceleration, threads: Int): Stage {
+        val modelName = file.nameWithoutExtension
         val session = OrtSessions.create(env, file.absolutePath, acceleration, threads)
         try {
             val name = session.inputNames.first()
@@ -186,7 +208,7 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
             }
             val scale = (probe[2] / PROBE).toInt()
             check(scale in 1..4) { "${file.name}: unsupported scale $scale" }
-            return Stage(session, name, half, scale)
+            return Stage(modelName, session, name, half, scale)
         } catch (e: Throwable) {
             session.close()
             throw e
@@ -257,6 +279,8 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
         private const val PAD = 32
         private const val CORE = TILE - 2 * PAD
         private const val PROBE = 32
+
+        private val restoreModelNames: Set<String> = Anime4kModels.restore.mapTo(HashSet()) { it.name }
 
         /** Opens the model once to check it can be used. Throws with a readable message if not. */
         fun validate(file: File) {
