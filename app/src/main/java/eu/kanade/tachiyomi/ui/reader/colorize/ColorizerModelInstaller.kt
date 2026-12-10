@@ -27,6 +27,9 @@ enum class ModelKind(val minBytes: Long) {
 
     /** Turns a cover page into color tokens. */
     COVER_ENCODER(8L * 1024 * 1024),
+
+    /** The model's tokens for "no cover" (65536 bytes). */
+    NULL_TOKENS(CoverStore.NULL_TOKENS_BYTES),
 }
 
 object ColorizerModelInstaller {
@@ -40,6 +43,7 @@ object ColorizerModelInstaller {
         ModelKind.COLORUNET -> PageColorizer.colorUnetFile(context)
         ModelKind.COLORUNET_REF -> CoverStore.refColorizerFile(context)
         ModelKind.COVER_ENCODER -> CoverStore.encoderFile(context)
+        ModelKind.NULL_TOKENS -> CoverStore.nullTokensFile(context)
     }
 
     fun isInstalled(context: Context, kind: ModelKind = ModelKind.COLORIZER): Boolean =
@@ -124,6 +128,9 @@ object ColorizerModelInstaller {
                 ModelKind.COLORUNET -> ColorUNetColorizer.validate(temp, expectCover = false)
                 ModelKind.COLORUNET_REF -> ColorUNetColorizer.validate(temp, expectCover = true)
                 ModelKind.COVER_ENCODER -> CoverStore.validateEncoder(temp)
+                ModelKind.NULL_TOKENS -> check(temp.length() == CoverStore.NULL_TOKENS_BYTES) {
+                    "null-tokens.bin must be ${CoverStore.NULL_TOKENS_BYTES} bytes"
+                }
             }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Model installation validation failed for ${kind.name}" }
