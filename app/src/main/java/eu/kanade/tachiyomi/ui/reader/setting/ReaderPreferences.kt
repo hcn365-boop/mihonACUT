@@ -188,6 +188,9 @@ class ReaderPreferences(
     // ColorUNet: take the first colored portrait page of a manga as its cover (color reference)
     val colorizeAutoCover: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_auto_cover", true)
 
+    // ColorUNet: color the page at full resolution in one pass instead of predicting small and extracting the colors
+    val colorizeDirectMode: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_direct_mode", false)
+
     val colorUnetModelUrl: Preference<String> = preferenceStore.getString("pref_colorunet_model_url", COLORUNET_MODEL_URL)
 
     val colorUnetRefModelUrl: Preference<String> =
