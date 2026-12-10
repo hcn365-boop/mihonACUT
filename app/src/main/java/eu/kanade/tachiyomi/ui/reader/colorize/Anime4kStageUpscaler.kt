@@ -37,7 +37,12 @@ interface PageUpscaler : Closeable {
  * The page is cut into overlapping tiles, so memory stays small. Between models the page is kept as
  * an 8-bit RGB image, which costs nothing visible and saves memory.
  */
-class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, threads: Int) : PageUpscaler {
+class Anime4kStageUpscaler(
+    files: List<File>,
+    acceleration: Acceleration,
+    threads: Int,
+    private val restoreActive: Boolean = false,
+) : PageUpscaler {
 
     private class Stage(
         val modelName: String,
@@ -65,8 +70,13 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
             throw e
         }
         scale = stages.fold(1) { total, stage ->
-            total * if (stage.modelName in restoreModelNames) 1 else stage.scale
+            total * if (isRestoreStage(stage)) 1 else stage.scale
         }
+    }
+
+    private fun isRestoreStage(stage: Stage): Boolean {
+        val lower = stage.modelName.lowercase()
+        return lower in restoreNamesLower || (restoreActive && stage.scale > 1)
     }
 
     override fun process(input: Bitmap, maxPixels: Long, maxSide: Int): Bitmap = Mats().use { m ->
@@ -79,7 +89,7 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
             val inCols = current.cols()
             val inRows = current.rows()
             var next = runStage(stage, current, m)
-            if (stage.modelName in restoreModelNames && (next.cols() != inCols || next.rows() != inRows)) {
+            if (isRestoreStage(stage) && (next.cols() != inCols || next.rows() != inRows)) {
                 val matched = m.mat()
                 val interpolation = if (next.cols() > inCols || next.rows() > inRows) {
                     Imgproc.INTER_AREA
@@ -280,7 +290,8 @@ class Anime4kStageUpscaler(files: List<File>, acceleration: Acceleration, thread
         private const val CORE = TILE - 2 * PAD
         private const val PROBE = 32
 
-        private val restoreModelNames: Set<String> = Anime4kModels.restore.mapTo(HashSet()) { it.name }
+        private val restoreNamesLower: Set<String> =
+            Anime4kModels.restore.mapTo(HashSet()) { it.name.lowercase() }
 
         /** Opens the model once to check it can be used. Throws with a readable message if not. */
         fun validate(file: File) {
