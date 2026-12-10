@@ -147,7 +147,7 @@ object PageColorizer {
     /** Cache-name part for the ColorUNet model: its cover (or none). Empty for the other model. */
     private fun modelStamp(context: Context): String =
         if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET) {
-            "_U" + CoverStore.stamp(context, AiConfig.mangaId)
+            "_U" + CoverStore.stamp(context, AiConfig.mangaId) + (if (AiConfig.colorizeDirectMode) "_D" else "")
         } else {
             ""
         }
@@ -698,15 +698,25 @@ object PageColorizer {
                     val engine = logStep("3e.colorizerEngine(hash=$imageHash)") {
                         colorizerEngine(context, colorModel)
                     }
-                    val chroma = logStep("3f.loadOrPredictChroma(hash=$imageHash)") {
-                        loadChroma(chromaFile) ?: engine.predict(sourceBitmap).also {
-                            logStep("3g.saveChroma(hash=$imageHash)") {
-                                runCatching { saveChroma(context, chromaFile, it) }
+                    val direct = AiConfig.colorizeModelType == ColorizeModelType.COLORUNET && AiConfig.colorizeDirectMode
+                    val directPage = if (direct) {
+                        logStep("3f.colorizeDirect(hash=$imageHash)") { engine.colorizeDirect(sourceBitmap) }
+                    } else {
+                        null
+                    }
+                    var page: Bitmap = if (directPage != null) {
+                        directPage
+                    } else {
+                        val chroma = logStep("3f.loadOrPredictChroma(hash=$imageHash)") {
+                            loadChroma(chromaFile) ?: engine.predict(sourceBitmap).also {
+                                logStep("3g.saveChroma(hash=$imageHash)") {
+                                    runCatching { saveChroma(context, chromaFile, it) }
+                                }
                             }
                         }
-                    }
-                    var page = logStep("3h.engine.render(hash=$imageHash)") {
-                        engine.render(sourceBitmap, chroma, intensity)
+                        logStep("3h.engine.render(hash=$imageHash)") {
+                            engine.render(sourceBitmap, chroma, intensity)
+                        }
                     }
 
                     val saturation = AiConfig.saturation
@@ -866,6 +876,7 @@ object PageColorizer {
     private suspend fun warmChroma(context: Context, source: BufferedSource) {
         val model = modelFile(context)
         if (!AiConfig.colorizeEnabled || model.length() == 0L) return
+        if (AiConfig.colorizeModelType == ColorizeModelType.COLORUNET && AiConfig.colorizeDirectMode) return
         if (ImageUtil.isAnimatedAndSupported(source)) return
         val bytes = source.peek().readByteArray()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
