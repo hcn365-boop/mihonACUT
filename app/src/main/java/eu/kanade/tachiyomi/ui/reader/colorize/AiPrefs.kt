@@ -32,6 +32,7 @@ class AiPrefs(
     val colorizeUseSam: Preference<Boolean> = own(base.colorizeUseSam)
     val colorizeModelType: Preference<String> = own(base.colorizeModelType)
     val colorizeAutoCover: Preference<Boolean> = own(base.colorizeAutoCover)
+    val colorizeDirectMode: Preference<Boolean> = own(base.colorizeDirectMode)
     val colorizeSaturationEnabled: Preference<Boolean> = own(base.colorizeSaturationEnabled)
     val colorizeSaturation: Preference<Int> = own(base.colorizeSaturation)
 
@@ -109,7 +110,7 @@ class AiPrefs(
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
     val appearancePrefs: List<Preference<*>> = listOf(
-        colorizeEnabled, colorizeUseSam, colorizeModelType, colorizeAutoCover, colorizeIntensity, colorizeMaxMegapixels,
+        colorizeEnabled, colorizeUseSam, colorizeModelType, colorizeAutoCover, colorizeDirectMode, colorizeIntensity, colorizeMaxMegapixels,
         colorizeSaturationEnabled, colorizeSaturation,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
@@ -132,6 +133,7 @@ class AiPrefs(
         reset(colorizeUseSam)
         reset(colorizeModelType)
         reset(colorizeAutoCover)
+        reset(colorizeDirectMode)
         reset(colorizeSaturationEnabled)
         reset(colorizeSaturation)
         reset(upscaleEnabled)
@@ -206,6 +208,7 @@ class AiPrefs(
         copy(base.colorizeUseSam)
         copy(base.colorizeModelType)
         copy(base.colorizeAutoCover)
+        copy(base.colorizeDirectMode)
         copy(base.colorizeSaturationEnabled)
         copy(base.colorizeSaturation)
         copy(base.upscaleEnabled)
