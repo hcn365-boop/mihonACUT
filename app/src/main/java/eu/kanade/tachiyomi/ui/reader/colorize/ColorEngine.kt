@@ -23,4 +23,10 @@ interface ColorEngine : Closeable {
     fun predict(input: Bitmap): MangaColorizer.Chroma
 
     fun render(input: Bitmap, chroma: MangaColorizer.Chroma, intensity: Float): Bitmap
+
+    /**
+     * Colors the page at its full resolution in one pass (no small prediction, no [render]): slower and
+     * heavier, but exactly what the model's own pipeline gives. Null when the model cannot do it.
+     */
+    fun colorizeDirect(input: Bitmap): Bitmap? = null
 }
