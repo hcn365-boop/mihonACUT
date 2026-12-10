@@ -636,8 +636,8 @@ object PageColorizer {
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
     /**
-     * Step 3: Apply luminance-aware gray filter before colorization when scaleValue != 0f,
-     * then run predict + render + saturation + default overlay filter.
+     * Step 3: When colorizing, sharpen/strengthen lines on the source bitmap before downscaling
+     * and sending to predict/render, scaled by the slider magnitude (0..180).
      */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
@@ -674,17 +674,17 @@ object PageColorizer {
             logStep("3d.colorizeMutexLock(hash=$imageHash)") {
                 colorizeMutex.withLock {
                     val colorModel = modelFile(context)
-                    val scaleParam = AiConfig.colorizeHueShift
-                    val preEditedBitmap = if (scaleParam != 0f) {
-                        logStep("3d2.preEditGrayByLuminance(hash=$imageHash, scale=$scaleParam)") {
-                            applyLuminanceGrayFilterBeforeColorize(sourceBitmap, scaleParam)
+                    val sharpenScale = abs(AiConfig.colorizeHueShift)
+                    val preEditedBitmap = if (sharpenScale > 0f) {
+                        logStep("3d2.sharpenBeforeColorize(hash=$imageHash, scale=$sharpenScale)") {
+                            applyPreColorizeSharpenFilter(sourceBitmap, sharpenScale)
                         }
                     } else {
                         sourceBitmap
                     }
 
                     try {
-                        val chromaFile = chromaFile(context, imageHash, colorModel, scaleParam)
+                        val chromaFile = chromaFile(context, imageHash, colorModel, sharpenScale)
                         val engine = logStep("3e.colorizerEngine(hash=$imageHash)") {
                             colorizerEngine(context, colorModel)
                         }
@@ -742,50 +742,67 @@ object PageColorizer {
     }
 
     /**
-     * Applies a grayscale luminance-weighted filter before colorization.
-     * Near white (high luminance) receives a light effect; dimmer areas (lower luminance)
-     * receive stronger gray adjustment scaled by magnitude up to 180.
+     * Unsharp-style line/detail enhancement on the source bitmap before downscaling and colorization.
+     * [scaleMagnitude] is in [0..180].
      */
-    private fun applyLuminanceGrayFilterBeforeColorize(bitmap: Bitmap, sliderValue: Float): Bitmap {
+    private fun applyPreColorizeSharpenFilter(bitmap: Bitmap, scaleMagnitude: Float): Bitmap {
+        val strength = (scaleMagnitude / 180f).coerceIn(0f, 1f)
+        if (strength <= 0f) return bitmap
+
         val width = bitmap.width
         val height = bitmap.height
-        val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
-        val bandRows = 64
-        val band = IntArray(width * bandRows)
-
-        // Magnitude from slider (-180..180) mapped to [0..1]; sign controls darkening vs lightening on dimmed areas.
-        val magnitude = (abs(sliderValue) / 180f).coerceIn(0f, 1f)
-        val signedStrength = if (sliderValue >= 0f) magnitude else -magnitude
-
-        var y = 0
-        while (y < height) {
-            val rows = minOf(bandRows, height - y)
-            val count = width * rows
-            bitmap.getPixels(band, 0, width, 0, y, width, rows)
-            for (i in 0 until count) {
-                val pixel = band[i]
-                val alpha = pixel ushr 24
-                if (alpha == 0) continue
-
-                val r = ((pixel ushr 16) and 0xFF) / 255f
-                val g = ((pixel ushr 8) and 0xFF) / 255f
-                val b = (pixel and 0xFF) / 255f
-
-                // Rec.601 luminance in [0..1]; dimness increases as luminance drops away from white (1.0).
-                val luma = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
-                val dimness = 1f - luma
-                // Light touch near white, stronger gray modulation as dimness increases.
-                val weight = dimness * dimness * signedStrength
-                val grayTarget = 0.5f
-                val adjustedGray = (luma + (grayTarget - luma) * weight).coerceIn(0f, 1f)
-
-                val outByte = (adjustedGray * 255f).roundToInt().coerceIn(0, 255)
-                band[i] = (alpha shl 24) or (outByte shl 16) or (outByte shl 8) or outByte
-            }
-            output.setPixels(band, 0, width, 0, y, width, rows)
-            y += rows
+        val blurred = Bitmap.createScaledBitmap(bitmap, maxOf(1, width / 2), maxOf(1, height / 2), true)
+        val soft = try {
+            Bitmap.createScaledBitmap(blurred, width, height, true)
+        } finally {
+            if (blurred !== bitmap && !blurred.isRecycled) blurred.recycle()
         }
-        return output
+
+        val output = Bitmap.createBitmap(width, height, bitmap.config ?: Bitmap.Config.ARGB_8888)
+        try {
+            val bandRows = 64
+            val srcBand = IntArray(width * bandRows)
+            val softBand = IntArray(width * bandRows)
+            val outBand = IntArray(width * bandRows)
+            val amount = strength * 1.4f
+
+            var y = 0
+            while (y < height) {
+                val rows = minOf(bandRows, height - y)
+                val count = width * rows
+                bitmap.getPixels(srcBand, 0, width, 0, y, width, rows)
+                soft.getPixels(softBand, 0, width, 0, y, width, rows)
+
+                for (i in 0 until count) {
+                    val src = srcBand[i]
+                    val alpha = src ushr 24
+                    if (alpha == 0) {
+                        outBand[i] = src
+                        continue
+                    }
+                    val bVal = softBand[i]
+
+                    val sr = (src ushr 16) and 0xFF
+                    val sg = (src ushr 8) and 0xFF
+                    val sb = src and 0xFF
+
+                    val br = (bVal ushr 16) and 0xFF
+                    val bg = (bVal ushr 8) and 0xFF
+                    val bb = bVal and 0xFF
+
+                    val r = (sr + (sr - br) * amount).roundToInt().coerceIn(0, 255)
+                    val g = (sg + (sg - bg) * amount).roundToInt().coerceIn(0, 255)
+                    val b = (sb + (sb - bb) * amount).roundToInt().coerceIn(0, 255)
+
+                    outBand[i] = (alpha shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                output.setPixels(outBand, 0, width, 0, y, width, rows)
+                y += rows
+            }
+            return output
+        } finally {
+            if (soft !== bitmap && !soft.isRecycled) soft.recycle()
+        }
     }
 
     private fun capSize(bitmap: Bitmap): Bitmap = PageResizer.fitTo(bitmap, AiConfig.upscaleMaxOutputPixels)
@@ -914,8 +931,8 @@ object PageColorizer {
         if (pixels > AiConfig.colorizeMaxPixels) return
         if (estimateBytes(pixels, true, false, 1) > AiConfig.memoryBudgetBytes) return
         val imageHash = hash(bytes)
-        val scaleParam = AiConfig.colorizeHueShift
-        val chromaFile = chromaFile(context, imageHash, model, scaleParam)
+        val sharpenScale = abs(AiConfig.colorizeHueShift)
+        val chromaFile = chromaFile(context, imageHash, model, sharpenScale)
         if (chromaFile.isFile) return
         val original = logStep("warmChroma.decode(hash=$imageHash)") { decode(bytes) } ?: return
         try {
@@ -923,8 +940,8 @@ object PageColorizer {
             prefetchChromaMutex.withLock {
                 colorizeMutex.withLock {
                     if (!chromaFile.isFile) {
-                        val preEdited = if (scaleParam != 0f) {
-                            applyLuminanceGrayFilterBeforeColorize(original, scaleParam)
+                        val preEdited = if (sharpenScale > 0f) {
+                            applyPreColorizeSharpenFilter(original, sharpenScale)
                         } else {
                             original
                         }
@@ -1071,11 +1088,11 @@ object PageColorizer {
         sam: Boolean,
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
-        val hueStamp = if (intensity < 0f) "" else "_h${AiConfig.colorizeHueShift.roundToInt()}"
+        val sharpenStamp = if (intensity < 0f) "" else "_sh${abs(AiConfig.colorizeHueShift).roundToInt()}"
         val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${hueStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
+        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
     }
 
     private fun cacheFile(context: Context, name: String): File = File(File(context.cacheDir, PAGE_CACHE_DIR), name)
@@ -1096,11 +1113,11 @@ object PageColorizer {
         trimCache(dir, AiConfig.cacheBytes)
     }
 
-    private fun chromaFile(context: Context, imageHash: String, model: File, hueShift: Float = 0f): File {
-        val hueSuffix = if (hueShift == 0f) "" else "_h${hueShift.roundToInt()}"
+    private fun chromaFile(context: Context, imageHash: String, model: File, sharpenScale: Float = 0f): File {
+        val suffix = if (sharpenScale == 0f) "" else "_sh${sharpenScale.roundToInt()}"
         return File(
             File(context.cacheDir, CHROMA_CACHE_DIR),
-            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + hueSuffix + "_v2",
+            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + suffix + "_v2",
         )
     }
 
