@@ -1,7 +1,9 @@
 package eu.kanade.tachiyomi.ui.reader.colorize
 
 import android.content.Context
+import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.translation.PageTranslationService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +29,11 @@ import okio.Buffer
  * A page is marked done only after its work has finished. If the work is cancelled (the reader jumped
  * away) the page stays eligible and is picked up again when it is back in range.
  * If the reader opens the page that is being prefetched, [PageColorizer] lets the display wait for
- * that job instead of repeating it.
+ * that job instead of repeating it. If the reader opens a page that still needs the models while another page
+ * is being prefetched, [PageColorizer] calls [cancelRunning] and the prefetch stops after the tile it is on.
+ *
+ * The first pages of the next chapter are prefetched too, once that chapter is loaded
+ * (see [nextChapterProvider]), so a new chapter does not start cold.
  */
 object AiPrefetcher {
 
@@ -41,6 +47,17 @@ object AiPrefetcher {
     private var running: Target? = null
     private var doneSignature = ""
     private val done = HashSet<ReaderPage>()
+
+    /** The chapter that follows the one being read, or null. Set by the reader's view model. */
+    @Volatile
+    var nextChapterProvider: (() -> ReaderChapter?)? = null
+
+    /** Stops the page being prefetched (if any). Used when the page on screen needs the models right now. */
+    fun cancelRunning() {
+        synchronized(lock) {
+            if (running != null) worker?.cancel()
+        }
+    }
 
     /** Called by the page holders once a page has been shown/loaded. */
     fun onPageShown(context: Context, page: ReaderPage) {
@@ -69,7 +86,7 @@ object AiPrefetcher {
 
     private suspend fun work(context: Context) {
         while (true) {
-            val target = nextTarget() ?: return
+            val target = nextTarget() ?: break
             try {
                 val open = target.page.stream
                 val source = if (open == null) {
@@ -95,6 +112,9 @@ object AiPrefetcher {
                 }
             }
         }
+        // The queue ran out, so the batch of translations will not grow: send it now instead of waiting for the
+        // timer. (Not reached when the job was cancelled.)
+        AiConfig.translation?.let { PageTranslationService.flushNow(it.limits) }
     }
 
     private fun lookahead(): Int {
@@ -109,9 +129,17 @@ object AiPrefetcher {
      * than the preload reaches. The page being read itself is not stale: the display waits for it.
      */
     private fun isStale(target: ReaderPage, page: ReaderPage): Boolean {
-        if (target.chapter !== page.chapter) return true
-        val distance = target.index - page.index
+        val distance = distanceBetween(target, page) ?: return true
         return distance < 0 || distance > lookahead()
+    }
+
+    /** How many pages [target] is after [from], also across into the next chapter; null if unrelated. */
+    private fun distanceBetween(target: ReaderPage, from: ReaderPage): Int? {
+        if (target.chapter === from.chapter) return target.index - from.index
+        val next = nextChapterProvider?.invoke() ?: return null
+        if (target.chapter !== next) return null
+        val size = from.chapter.pages?.size ?: return null
+        return (size - 1 - from.index) + target.index + 1
     }
 
     /** The nearest downloaded page that still needs work, and what kind of work it gets. */
@@ -134,8 +162,16 @@ object AiPrefetcher {
             val colorAhead = if (AiConfig.colorizeEnabled) AiConfig.colorizePreload else 0
             val upscaleAhead = if (AiConfig.upscaleEnabled) AiConfig.upscalePreload else 0
             val translateAhead = translation?.preload ?: 0
+            val remaining = pages.size - 1 - page.index
+            val nextPages by lazy { nextChapterProvider?.invoke()?.pages }
             for (distance in 1..maxOf(colorAhead, upscaleAhead, translateAhead)) {
-                val candidate = pages.getOrNull(page.index + distance) ?: break
+                val candidate = (
+                    if (distance <= remaining) {
+                        pages.getOrNull(page.index + distance)
+                    } else {
+                        nextPages?.getOrNull(distance - remaining - 1)
+                    }
+                    ) ?: break
                 if (candidate.stream == null || candidate in done) continue
 
                 val color = AiConfig.colorizeEnabled && distance <= colorAhead
