@@ -18,6 +18,7 @@ import eu.kanade.translation.PageTranslationRenderer
 import eu.kanade.translation.PageTranslationService
 import eu.kanade.translation.TranslationStore
 import eu.kanade.translation.model.PageTranslation
+import eu.kanade.translation.translator.TranslatorSettings
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -30,10 +31,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,6 +68,12 @@ object PageColorizer {
     private const val CHROMA_HEADER_BYTES = 2 * Int.SIZE_BYTES
     private const val MAX_CHROMA_CACHE_BYTES = 256L * 1024 * 1024
     private const val JPEG_QUALITY = 95
+
+    /**
+     * Pages whose short side is at least this many pixels are read (OCR) from the original image right away,
+     * while the image steps run. Smaller pages wait for the enlarged image, which reads better.
+     */
+    private const val EARLY_OCR_MIN_SHORT_SIDE = 900
 
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
     private const val DEFAULT_COLORIZE_FILTER_GREEN = 255
@@ -171,9 +181,25 @@ object PageColorizer {
         }
     }
 
-    suspend fun processForDisplay(context: Context, source: BufferedSource): DisplayResult {
+    /**
+     * @param allowDirectBitmap false when the viewer needs encoded bytes (dual page split, rotation, crop borders):
+     * the bitmap is then encoded here, so the work already done is never thrown away.
+     */
+    suspend fun processForDisplay(
+        context: Context,
+        source: BufferedSource,
+        allowDirectBitmap: Boolean = true,
+    ): DisplayResult {
         return try {
-            run(context.applicationContext, source, display = true)?.displayResult ?: DisplayResult.Source(source)
+            val outcome = run(context.applicationContext, source, display = true)
+            val result = outcome?.displayResult
+            if (outcome != null && result is DisplayResult.DirectBitmap && !allowDirectBitmap) {
+                val encoded = outcome.source
+                if (!result.bitmap.isRecycled) result.bitmap.recycle()
+                DisplayResult.Source(encoded ?: source)
+            } else {
+                result ?: DisplayResult.Source(source)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -252,7 +278,7 @@ object PageColorizer {
                     val composed = logStep("postProcess.compose(hash=$originalHash)") {
                         PostRead.compose(context, originalHash, original, found)
                     }
-                    return@coroutineScope RunOutcome(composed?.let { DisplayResult.Source(it) })
+                    return@coroutineScope RunOutcome(composed)
                 }
             }
 
@@ -343,12 +369,63 @@ object PageColorizer {
                 }
             }
 
-            val upscaledBitmap: Bitmap? = if (doUpscale || doShrink || wantFinal) {
-                logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, final=$wantFinal)") {
-                    upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal)
-                }
+            // Stage cache: the page as it is before any text is drawn (shrunk, enlarged, final pass, colorized,
+            // saturated). The name already holds every setting that changes those pixels. It is checked BEFORE the
+            // heavy steps, so a page the prefetcher finished (or the reader showed before) is never enlarged twice,
+            // and enlarging or shrinking alone is cached too.
+            val imageStageChanged = doColor || doUpscale || doShrink || wantFinal
+            val stageFile = cacheFile(context, baseName)
+            val stageBytes: ByteArray? = if (imageStageChanged) {
+                logStep("0.readStageCache(name=$baseName)") { readStageBytes(stageFile) }
             } else {
                 null
+            }
+            if (stageBytes != null && translationConfig == null) {
+                logcat(LogPriority.DEBUG) { "[Perf] CACHE HIT -> imageStage(name=$baseName)" }
+                return@coroutineScope RunOutcome(DisplayResult.Source(Buffer().write(stageBytes)))
+            }
+            val stageBitmap: Bitmap? = if (stageBytes != null) {
+                logStep("0b.decodeStage(name=$baseName)") { decode(stageBytes) }
+            } else {
+                null
+            }
+
+            // The page on screen needs the models now: stop a background job that works on another page.
+            if (display && imageStageChanged && stageBitmap == null &&
+                prefetchInFlight.isNotEmpty() && !prefetchInFlight.containsKey(flightId)
+            ) {
+                AiPrefetcher.cancelRunning()
+            }
+
+            // Reading the text does not need the enlarged image, so it starts now and runs together with the
+            // image steps (the translation request then waits less after them).
+            val ocrOnOriginal = translationConfig != null && shortSide >= EARLY_OCR_MIN_SHORT_SIDE
+            var translationDeferred: Deferred<PageTranslation?>? = null
+            var enqueueTask: Deferred<Unit>? = null
+            if (translationConfig != null && effective != null && ocrOnOriginal) {
+                if (display) {
+                    translationDeferred = async {
+                        logStep("2.translateNow(early, hash=$imageHash, mode=${translationConfig.ocrMode})") {
+                            translateOwned(context, translationConfig, effective, imageHash) { decode(bytes) }
+                        }
+                    }
+                } else {
+                    enqueueTask = async {
+                        logStep("2.enqueueTranslation(early, hash=$imageHash, mode=${translationConfig.ocrMode})") {
+                            enqueueOwned(context, translationConfig, effective, imageHash) { decode(bytes) }
+                        }
+                    }
+                }
+            }
+
+            val upscaledBitmap: Bitmap? = when {
+                stageBitmap != null -> stageBitmap
+                doUpscale || doShrink || wantFinal -> {
+                    logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, final=$wantFinal)") {
+                        upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal)
+                    }
+                }
+                else -> null
             }
 
             var currentBitmap: Bitmap? = upscaledBitmap
@@ -366,87 +443,32 @@ object PageColorizer {
                     return decoded
                 }
 
-                val translationDeferred = if (translationConfig != null && display) {
-                    async {
-                        logStep("2.translateNow(hash=$imageHash, mode=${translationConfig.ocrMode})") {
-                            var ocrBitmap: Bitmap? = null
-                            var ownsOcrBitmap = false
-                            try {
-                                PageTranslationService.translateNow(
-                                    context,
-                                    effective!!,
-                                    translationConfig.ocrMode,
-                                    imageHash,
-                                    translationConfig.limits,
-                                ) {
-                                    logStep("2a.decodeForOcr(hash=$imageHash)") {
-                                        val existing = currentBitmap
-                                        if (existing != null && !existing.isRecycled) {
-                                            existing.copy(existing.config ?: Bitmap.Config.ARGB_8888, false).also {
-                                                ocrBitmap = it
-                                                ownsOcrBitmap = true
-                                            }
-                                        } else {
-                                            decode(bytes).also {
-                                                ocrBitmap = it
-                                                ownsOcrBitmap = true
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Throwable) {
-                                logcat(LogPriority.ERROR, e)
-                                null
-                            } finally {
-                                if (ownsOcrBitmap && ocrBitmap != null && !ocrBitmap!!.isRecycled) {
-                                    ocrBitmap?.recycle()
-                                }
-                            }
+                // Small pages: the text is read from the image the image steps made.
+                if (translationConfig != null && effective != null && !ocrOnOriginal) {
+                    val createOcrBitmap: () -> Bitmap? = {
+                        val existing = currentBitmap
+                        if (existing != null && !existing.isRecycled) {
+                            existing.copy(existing.config ?: Bitmap.Config.ARGB_8888, false)
+                        } else {
+                            decode(bytes)
                         }
                     }
-                } else {
-                    if (translationConfig != null) {
+                    if (display) {
+                        translationDeferred = async {
+                            logStep("2.translateNow(hash=$imageHash, mode=${translationConfig.ocrMode})") {
+                                translateOwned(context, translationConfig, effective, imageHash, createOcrBitmap)
+                            }
+                        }
+                    } else {
                         logStep("2.enqueueTranslation(hash=$imageHash, mode=${translationConfig.ocrMode})") {
-                            var ocrBitmap: Bitmap? = null
-                            var ownsOcrBitmap = false
-                            try {
-                                PageTranslationService.enqueue(
-                                    context,
-                                    effective!!,
-                                    translationConfig.ocrMode,
-                                    imageHash,
-                                    translationConfig.limits,
-                                ) {
-                                    logStep("2a.decodeForEnqueueOcr(hash=$imageHash)") {
-                                        val existing = currentBitmap
-                                        if (existing != null && !existing.isRecycled) {
-                                            existing.copy(existing.config ?: Bitmap.Config.ARGB_8888, false).also {
-                                                ocrBitmap = it
-                                                ownsOcrBitmap = true
-                                            }
-                                        } else {
-                                            decode(bytes).also {
-                                                ocrBitmap = it
-                                                ownsOcrBitmap = true
-                                            }
-                                        }
-                                    }
-                                }
-                            } finally {
-                                if (ownsOcrBitmap && ocrBitmap != null && !ocrBitmap!!.isRecycled) {
-                                    ocrBitmap?.recycle()
-                                }
-                            }
+                            enqueueOwned(context, translationConfig, effective, imageHash, createOcrBitmap)
                         }
                     }
-                    null
                 }
 
-                var coloredBytes: ByteArray? = null
+                var coloredBytes: ByteArray? = if (stageBitmap != null) stageBytes else null
                 var coloredBitmap: Bitmap? = null
-                if (doColor) {
+                if (doColor && stageBitmap == null) {
                     val srcBmp = ensureWorkingBitmap("3b.decodeSource(hash=$imageHash)")
                     if (srcBmp != null) {
                         val colorResult = logStep("3.colorizeOnly(hash=$imageHash, intensity=$intensity)") {
@@ -459,9 +481,34 @@ object PageColorizer {
                     }
                 }
 
+                // Enlarged / shrunk but not colorized: keep that image, or the work is lost (colorizing saves its own).
+                if (stageBitmap == null && imageStageChanged && coloredBytes == null &&
+                    upscaledBitmap != null && !upscaledBitmap.isRecycled
+                ) {
+                    if (display && translationConfig == null) {
+                        // The bitmap goes to the viewer: encode and save it in the background.
+                        ioScope.launch {
+                            runCatching {
+                                if (!upscaledBitmap.isRecycled) {
+                                    saveCachedPage(stageFile, encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stageAsync"))
+                                }
+                            }
+                        }
+                    } else {
+                        // Waiting for the translation hides this time; the bytes are reused as the result.
+                        val encoded = logStep("3m.encodeStage(hash=$imageHash)") {
+                            encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stage")
+                        }
+                        runCatching { saveCachedPage(stageFile, encoded) }
+                        coloredBytes = encoded
+                    }
+                }
+
                 try {
                     val activeBitmap = coloredBitmap ?: currentBitmap
-                    if (translationConfig == null || translationDeferred == null) {
+                    val pendingTranslation = translationDeferred
+                    enqueueTask?.await()
+                    if (translationConfig == null || pendingTranslation == null) {
                         if (display && activeBitmap != null && !activeBitmap.isRecycled) {
                             retainedBitmapForCaller = activeBitmap
                             return@coroutineScope RunOutcome(
@@ -479,7 +526,7 @@ object PageColorizer {
                     }
 
                     val translatedPage = logStep("4.awaitTranslation(hash=$imageHash)") {
-                        translationDeferred.await()
+                        pendingTranslation.await()
                     }
                     if (translatedPage == null) {
                         if (display && activeBitmap != null && !activeBitmap.isRecycled) {
@@ -549,6 +596,58 @@ object PageColorizer {
         }
     }
 
+    private fun readStageBytes(file: File): ByteArray? {
+        if (!file.isFile || file.length() == 0L) return null
+        file.setLastModified(System.currentTimeMillis())
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
+    /**
+     * Reads the text of a page and gives it to the translation service for the page on screen.
+     * [create] makes the bitmap that is read; it belongs to this function, which recycles it.
+     */
+    private suspend fun translateOwned(
+        context: Context,
+        config: TranslationConfig,
+        settings: TranslatorSettings,
+        imageHash: String,
+        create: () -> Bitmap?,
+    ): PageTranslation? {
+        var ocrBitmap: Bitmap? = null
+        return try {
+            PageTranslationService.translateNow(context, settings, config.ocrMode, imageHash, config.limits) {
+                create().also { ocrBitmap = it }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logcat(LogPriority.ERROR, e)
+            null
+        } finally {
+            val owned = ocrBitmap
+            if (owned != null && !owned.isRecycled) owned.recycle()
+        }
+    }
+
+    /** Same for a page that is not on screen yet: the text is read and queued for translation. */
+    private suspend fun enqueueOwned(
+        context: Context,
+        config: TranslationConfig,
+        settings: TranslatorSettings,
+        imageHash: String,
+        create: () -> Bitmap?,
+    ) {
+        var ocrBitmap: Bitmap? = null
+        try {
+            PageTranslationService.enqueue(context, settings, config.ocrMode, imageHash, config.limits) {
+                create().also { ocrBitmap = it }
+            }
+        } finally {
+            val owned = ocrBitmap
+            if (owned != null && !owned.isRecycled) owned.recycle()
+        }
+    }
+
     private suspend fun upscaleFirstBitmap(
         context: Context,
         bytes: ByteArray,
@@ -558,6 +657,9 @@ object PageColorizer {
         pixels: Long,
         wantFinal: Boolean,
     ): Bitmap? {
+        // The tile loops of the models are plain code: this lets them stop when the page is no longer wanted.
+        val cancelContext = currentCoroutineContext()
+        val cancelCheck: () -> Unit = { cancelContext.ensureActive() }
         val original = logStep("1a.decodeOriginal(hash=$imageHash)") { decode(bytes) } ?: return null
         val working = if (shrinkSide > 0) {
             logStep("1b.shrink(hash=$imageHash, side=$shrinkSide)") { PageResizer.shrink(original, shrinkSide) }
@@ -591,14 +693,14 @@ object PageColorizer {
                     if (upscale) {
                         val enlarged = logStep("1e.upscalerEngine.process(hash=$imageHash)") {
                             (upscalerEngine(context) ?: error("No upscaler model"))
-                                .process(current, AiConfig.upscaleMaxOutputPixels, PageResizer.MAX_SIDE)
+                                .process(current, AiConfig.upscaleMaxOutputPixels, PageResizer.MAX_SIDE, cancelCheck)
                         }
                         if (current !== working && !current.isRecycled) current.recycle()
                         current = enlarged
                     }
                     if (finalPass) {
                         val refined = logStep("1f.acnetFinalPass(hash=$imageHash)") {
-                            acnetFinalPass(context, current)
+                            acnetFinalPass(context, current, cancelCheck)
                         }
                         if (refined !== current && current !== working && !current.isRecycled) current.recycle()
                         current = refined
@@ -807,7 +909,7 @@ object PageColorizer {
 
     private fun capSize(bitmap: Bitmap): Bitmap = PageResizer.fitTo(bitmap, AiConfig.upscaleMaxOutputPixels)
 
-    private fun acnetFinalPass(context: Context, page: Bitmap): Bitmap {
+    private fun acnetFinalPass(context: Context, page: Bitmap, cancelCheck: () -> Unit = {}): Bitmap {
         if (!acnetReady(context)) return page
         val pixels = page.width.toLong() * page.height
         if (pixels > AiConfig.upscaleFinalPassMaxPixels) return page
@@ -818,7 +920,7 @@ object PageColorizer {
         val engine = acnetManager.getOrPut(key) { Anime4kUpscaler(context, acceleration, AiConfig.aiThreads) }
 
         val enlarged = logStep("1f1.acnet.upscale(${page.width}x${page.height})") {
-            engine.upscale(page)
+            engine.upscale(page, cancelCheck = cancelCheck)
         }
         if (!AiConfig.upscaleFinalPassKeepSize) return capSize(enlarged)
         val restored = logStep("1f2.acnet.resizeTo(${page.width}x${page.height})") {
