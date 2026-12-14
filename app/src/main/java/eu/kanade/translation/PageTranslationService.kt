@@ -132,7 +132,7 @@ object PageTranslationService {
         return when (val prepared = prepare(context.applicationContext, settings, ocrMode, imageHash, loadBitmap)) {
             is Prepared.Ready -> prepared.page
             is Prepared.Waiting -> {
-                scope.launch { flush(limits) }
+                scope.launch { flush(limits, first = prepared.entry) }
                 prepared.entry.done.await()?.takeIf { it.blocks.isNotEmpty() }
             }
         }
@@ -208,7 +208,8 @@ object PageTranslationService {
         // لا يتم تشغيل فحص لغة الصفحة بعد القراءة إذا نجح إيجاد اللغة من العنوان أو المصدر أو كان الخيار مطفأً
         val confirm = translationConfig?.auto?.confirmPerPage == true && !isDefinitive
 
-        val ocrPage = ocrMutex.withLock {
+        // A stored OCR result is read without the lock: it must not wait for the OCR of another page.
+        val ocrPage = TranslationStore.load(context, Kind.OCR, ocrName) ?: ocrMutex.withLock {
             TranslationStore.load(context, Kind.OCR, ocrName) ?: run {
                 val bitmap = loadBitmap() ?: return Prepared.Ready(null)
                 var language = effectiveInitialSettings.from
@@ -299,9 +300,17 @@ object PageTranslationService {
         }
     }
 
-    private suspend fun flush(limits: BatchLimits) {
+    /**
+     * Sends everything that waits. [first] is the page the reader is waiting for: it is sent alone and before the
+     * others, so it never waits for the requests of pages that are not on screen.
+     */
+    private suspend fun flush(limits: BatchLimits, first: Pending? = null) {
         translateMutex.withLock {
-            val entries = synchronized(pendingLock) { pending.values.toList().also { pending.clear() } }
+            var entries = synchronized(pendingLock) { pending.values.toList().also { pending.clear() } }
+            if (first != null && entries.any { it === first }) {
+                translateChunk(first.settings, listOf(first))
+                entries = entries.filter { it !== first }
+            }
             for ((settings, group) in entries.groupBy { it.settings }) {
                 for (chunk in chunks(group, limits)) translateChunk(settings, chunk)
             }
