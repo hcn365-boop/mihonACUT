@@ -125,11 +125,13 @@ object PostRead {
 
     /** Decodes the page and draws the translation on it. The caller owns the bitmap that is returned. */
     private fun renderOn(context: Context, bytes: ByteArray, page: PageTranslation): Rendered? {
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        // Decoded as mutable so the renderer can draw on it directly instead of copying the whole page.
+        val options = BitmapFactory.Options().apply { inMutable = true }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
         return try {
             val font = AiConfig.translation?.font ?: TranslationFont.SYSTEM
             val hasAlpha = bitmap.hasAlpha()
-            val result = PageTranslationRenderer.render(bitmap, page, font.typeface(context))
+            val result = PageTranslationRenderer.render(bitmap, page, font.typeface(context), inPlace = true)
             if (result !== bitmap && !bitmap.isRecycled) bitmap.recycle()
             Rendered(result, hasAlpha)
         } catch (e: Throwable) {
