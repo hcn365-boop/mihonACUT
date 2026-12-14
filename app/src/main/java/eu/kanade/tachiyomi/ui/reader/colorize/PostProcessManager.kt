@@ -16,13 +16,16 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import logcat.LogPriority
 import okio.Buffer
 import tachiyomi.core.common.util.system.ImageUtil
@@ -77,6 +80,9 @@ object PostProcessManager {
     )
 
     private const val PROCESSED = "processed"
+
+    /** Pages whose text is being read while the images of the next pages are processed (bounds the memory used). */
+    private const val OCR_BACKLOG = 2
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Entry>(Channel.UNLIMITED)
@@ -287,104 +293,122 @@ object PostProcessManager {
 
         val snapshot = AiConfig.postSnapshot(entry.prefs, request.mangaId, request.mangaTitle, request.sourceLang)
         AiConfig.withSnapshot(snapshot) {
-            val translation = AiConfig.translation
-            val records = ArrayList<PageRecord>()
-            // Pages whose translation is on its way, with the translation they wait for.
-            val waiting = ArrayList<Pair<PageRecord, Deferred<PageTranslation?>>>()
-            val imageShare = if (translation != null) 0.9f else 1f
+            coroutineScope {
+                val translation = AiConfig.translation
+                val records = ArrayList<PageRecord>()
+                // Pages whose translation is on its way, with the translation they wait for.
+                val waiting = ArrayList<Pair<PageRecord, Deferred<PageTranslation?>>>()
+                // Pages whose text is still being read, and the limit of how many may be read behind the images.
+                val ocrJobs = ArrayList<Pair<PageRecord, Deferred<Deferred<PageTranslation?>?>>>()
+                val ocrGate = Semaphore(OCR_BACKLOG)
+                val imageShare = if (translation != null) 0.9f else 1f
 
-            pages.forEachIndexed { index, uri ->
-                kotlin.coroutines.coroutineContext.ensureActive()
-                val started = System.currentTimeMillis()
-                val originalFile = UniFile.fromUri(context, uri)
-                val base = (originalFile?.name ?: "page_$index").substringBeforeLast('.')
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Cannot read the page $uri")
-                val originalHash = PageColorizer.contentHash(bytes)
+                pages.forEachIndexed { index, uri ->
+                    kotlin.coroutines.coroutineContext.ensureActive()
+                    val started = System.currentTimeMillis()
+                    val originalFile = UniFile.fromUri(context, uri)
+                    val base = (originalFile?.name ?: "page_$index").substringBeforeLast('.')
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Cannot read the page $uri")
+                    val originalHash = PageColorizer.contentHash(bytes)
 
-                // 1. The image steps. No text is drawn here, so the page is saved as soon as it is ready.
-                val processed = PageColorizer.processImagesToBytes(context, Buffer().write(bytes))
-                var readHash = originalHash
-                var cleanUri = uri
-                if (processed == null) {
-                    PostProcessStore.savePage(context, request.chapterId, originalHash, "")
-                } else if (keepOriginals) {
-                    val file = chapterDir.subFolder(PROCESSED).writeFile(base + extensionOf(processed), processed)
-                    PostProcessStore.savePage(context, request.chapterId, originalHash, file.uri.toString())
-                    cleanUri = file.uri
-                } else {
-                    // The processed page takes the place of the original. The reader will read these new
-                    // bytes, so their fingerprint is marked as "leave as it is".
-                    originalFile?.delete()
-                    val file = chapterDir.writeFile(base + extensionOf(processed), processed)
-                    readHash = PageColorizer.contentHash(processed)
-                    PostProcessStore.savePage(context, request.chapterId, readHash, "")
-                    cleanUri = file.uri
+                    // 1. The image steps. No text is drawn here, so the page is saved as soon as it is ready.
+                    val processed = PageColorizer.processImagesToBytes(context, Buffer().write(bytes))
+                    var readHash = originalHash
+                    var cleanUri = uri
+                    if (processed == null) {
+                        PostProcessStore.savePage(context, request.chapterId, originalHash, "")
+                    } else if (keepOriginals) {
+                        val file = chapterDir.subFolder(PROCESSED).writeFile(base + extensionOf(processed), processed)
+                        PostProcessStore.savePage(context, request.chapterId, originalHash, file.uri.toString())
+                        cleanUri = file.uri
+                    } else {
+                        // The processed page takes the place of the original. The reader will read these new
+                        // bytes, so their fingerprint is marked as "leave as it is".
+                        originalFile?.delete()
+                        val file = chapterDir.writeFile(base + extensionOf(processed), processed)
+                        readHash = PageColorizer.contentHash(processed)
+                        PostProcessStore.savePage(context, request.chapterId, readHash, "")
+                        cleanUri = file.uri
+                    }
+                    val record = PageRecord(base, uri, originalHash, readHash, cleanUri)
+                    records.add(record)
+
+                    // 2. The text: read it now and give it to the translation service, which sends the text of
+                    // several pages together (the limits of the batch settings) and not one request per page.
+                    // A failure here must not undo the images: it is reported on the translation button.
+                    if (translation != null) {
+                        // The text is read in the background, so the next image is processed meanwhile. The loop waits
+                        // here only when the reading is more than OCR_BACKLOG pages behind (few pages held in memory).
+                        ocrGate.acquire()
+                        val settings = translation.effectiveSettings()
+                        val job = async {
+                            var bitmap: Bitmap? = null
+                            try {
+                                PageTranslationService.enqueueTracked(
+                                    context,
+                                    settings,
+                                    translation.ocrMode,
+                                    originalHash,
+                                    translation.limits,
+                                ) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { bitmap = it } }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logcat(LogPriority.ERROR, e)
+                                PostProcessStore.setTranslationState(context, request.chapterId, PostProcessStore.TRANSLATION_ERROR)
+                                null
+                            } finally {
+                                bitmap?.recycle()
+                                ocrGate.release()
+                            }
+                        }
+                        ocrJobs.add(record to job)
+                    }
+
+                    logcat(LogPriority.ERROR) {
+                        "Batch page ${index + 1}/${pages.size}: ${System.currentTimeMillis() - started} ms, " +
+                            if (processed == null) "image left as it is" else "image processed (${processed.size / 1024} KB)"
+                    }
+                    setState(request.chapterId, ChapterProcessState.Processing((index + 1f) / pages.size * imageShare))
                 }
-                val record = PageRecord(base, uri, originalHash, readHash, cleanUri)
-                records.add(record)
 
-                // 2. The text: read it now and give it to the translation service, which sends the text of
-                // several pages together (the limits of the batch settings) and not one request per page.
-                // A failure here must not undo the images: it is reported on the translation button.
-                if (translation != null) {
-                    var bitmap: Bitmap? = null
+                // The text of the last pages may still be read: wait for it before the translations are sent.
+                for ((record, job) in ocrJobs) {
+                    job.await()?.let { waiting.add(record to it) }
+                }
+
+                // 3. Send what is still waiting, then wait for the translations of the chapter and put each one
+                // where the options say. If this fails the images stay as they are, and the translation button
+                // shows the error, so the translation alone can be tried again.
+                if (translation != null && waiting.isNotEmpty()) {
                     try {
-                        val deferred = PageTranslationService.enqueueTracked(
-                            context,
-                            translation.effectiveSettings(),
-                            translation.ocrMode,
-                            originalHash,
-                            translation.limits,
-                        ) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { bitmap = it } }
-                        waiting.add(record to deferred)
+                        PageTranslationService.flushNow(translation.limits)
+                        val translated = LinkedHashMap<String, PageTranslation>()
+                        waiting.forEachIndexed { index, (record, deferred) ->
+                            val page = deferred.await()
+                            if (page != null && page.blocks.isNotEmpty()) {
+                                if (inImages) {
+                                    burn(context, request, chapterDir, keepOriginals, record, page)
+                                } else {
+                                    translated[record.readHash] = page
+                                }
+                            }
+                            setState(
+                                request.chapterId,
+                                ChapterProcessState.Processing(imageShare + (1f - imageShare) * (index + 1f) / waiting.size),
+                            )
+                        }
+                        saveSeparate(context, request, chapterDir, inFolder, translated, records.map { it.originalHash to it.readHash })
+                        PostProcessStore.setTranslationState(context, request.chapterId, PostProcessStore.TRANSLATION_DONE)
+                        setState(request.chapterId, ChapterProcessState.Processed, translationOnly = true)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         logcat(LogPriority.ERROR, e)
                         PostProcessStore.setTranslationState(context, request.chapterId, PostProcessStore.TRANSLATION_ERROR)
-                    } finally {
-                        bitmap?.recycle()
+                        setState(request.chapterId, ChapterProcessState.Error, translationOnly = true)
                     }
-                }
-
-                logcat(LogPriority.ERROR) {
-                    "Batch page ${index + 1}/${pages.size}: ${System.currentTimeMillis() - started} ms, " +
-                        if (processed == null) "image left as it is" else "image processed (${processed.size / 1024} KB)"
-                }
-                setState(request.chapterId, ChapterProcessState.Processing((index + 1f) / pages.size * imageShare))
-            }
-
-            // 3. Send what is still waiting, then wait for the translations of the chapter and put each one
-            // where the options say. If this fails the images stay as they are, and the translation button
-            // shows the error, so the translation alone can be tried again.
-            if (translation != null && waiting.isNotEmpty()) {
-                try {
-                    PageTranslationService.flushNow(translation.limits)
-                    val translated = LinkedHashMap<String, PageTranslation>()
-                    waiting.forEachIndexed { index, (record, deferred) ->
-                        val page = deferred.await()
-                        if (page != null && page.blocks.isNotEmpty()) {
-                            if (inImages) {
-                                burn(context, request, chapterDir, keepOriginals, record, page)
-                            } else {
-                                translated[record.readHash] = page
-                            }
-                        }
-                        setState(
-                            request.chapterId,
-                            ChapterProcessState.Processing(imageShare + (1f - imageShare) * (index + 1f) / waiting.size),
-                        )
-                    }
-                    saveSeparate(context, request, chapterDir, inFolder, translated, records.map { it.originalHash to it.readHash })
-                    PostProcessStore.setTranslationState(context, request.chapterId, PostProcessStore.TRANSLATION_DONE)
-                    setState(request.chapterId, ChapterProcessState.Processed, translationOnly = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logcat(LogPriority.ERROR, e)
-                    PostProcessStore.setTranslationState(context, request.chapterId, PostProcessStore.TRANSLATION_ERROR)
-                    setState(request.chapterId, ChapterProcessState.Error, translationOnly = true)
                 }
             }
         }
