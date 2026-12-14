@@ -18,7 +18,6 @@ import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import kotlin.collections.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -168,7 +167,8 @@ class PaddleTextRecognizer(
                 else -> 960f
             }
 
-            val scale = min(limit / bitmap.width, limit / bitmap.height)
+            // A small crop is not blown up to the full detection size: that multiplies the work for nothing.
+            val scale = min(min(limit / bitmap.width, limit / bitmap.height), MAX_DET_UPSCALE)
             var targetW = (bitmap.width * scale).toInt()
             var targetH = (bitmap.height * scale).toInt()
 
@@ -221,6 +221,8 @@ class PaddleTextRecognizer(
         maxHeight: Int,
     ): List<TextBox> {
         val visited = BooleanArray(w * h)
+        // Each cell is queued at most once in the whole map, so one array serves every region.
+        val queue = IntArray(w * h)
         val rawBoxes = mutableListOf<TextBox>()
         val unclipRatio = 1.3f
 
@@ -235,12 +237,15 @@ class PaddleTextRecognizer(
                 var maxY = y
                 var area = 0
 
-                val queue = ArrayDeque<Pair<Int, Int>>()
-                queue.add(Pair(x, y))
+                var head = 0
+                var tail = 0
+                queue[tail++] = idx
                 visited[idx] = true
 
-                while (queue.isNotEmpty()) {
-                    val (cx, cy) = queue.removeFirst()
+                while (head < tail) {
+                    val current = queue[head++]
+                    val cx = current % w
+                    val cy = current / w
                     area++
 
                     if (cx < minX) minX = cx
@@ -255,7 +260,7 @@ class PaddleTextRecognizer(
                         val nIdx = ny * w + nx
                         if (!visited[nIdx] && map[nIdx] >= threshold) {
                             visited[nIdx] = true
-                            queue.add(Pair(nx, ny))
+                            queue[tail++] = nIdx
                         }
                     }
                 }
@@ -447,8 +452,21 @@ class PaddleTextRecognizer(
         var bestAngle = 0f
         var bestScore = -1f
 
-        for (angleTenths in -20..20) {
-            val angle = angleTenths * 0.5f
+        // Every 2.5 degrees first, then every 0.5 degree around the best one: the same 0.5 degree precision
+        // over -10..10 with 17 tries instead of 41.
+        for (step in -4..4) {
+            val angle = step * 2.5f
+            val score = computeProjectionScore(grayF, sw, sh, angle)
+            if (score > bestScore) {
+                bestScore = score
+                bestAngle = angle
+            }
+        }
+        val coarseBest = bestAngle
+        for (step in -4..4) {
+            if (step == 0) continue
+            val angle = coarseBest + step * 0.5f
+            if (abs(angle) > 10f) continue
             val score = computeProjectionScore(grayF, sw, sh, angle)
             if (score > bestScore) {
                 bestScore = score
@@ -521,11 +539,7 @@ class PaddleTextRecognizer(
             val values = FloatArray(timeSteps * classes)
             outputTensor.floatBuffer.get(values)
 
-            val sequence = Array(timeSteps) { t ->
-                FloatArray(classes) { c -> values[t * classes + c] }
-            }
-
-            decodeGreedy(sequence)
+            decodeGreedy(values, timeSteps, classes)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR) { "PaddleOCR recognition failed: ${e.message}" }
             Pair("", 0f)
@@ -536,18 +550,21 @@ class PaddleTextRecognizer(
         }
     }
 
-    private fun decodeGreedy(sequence: Array<FloatArray>): Pair<String, Float> {
+    /** [values] holds [timeSteps] rows of [classes] scores each (the dictionary can have thousands of classes). */
+    private fun decodeGreedy(values: FloatArray, timeSteps: Int, classes: Int): Pair<String, Float> {
         val extractedText = StringBuilder()
         var lastIndex = 0
         var confidenceSum = 0f
         var validCharCount = 0
 
-        for (step in sequence) {
+        for (t in 0 until timeSteps) {
+            val base = t * classes
             var maxProb = 0f
             var maxIdx = 0
-            for (i in step.indices) {
-                if (step[i] > maxProb) {
-                    maxProb = step[i]
+            for (i in 0 until classes) {
+                val score = values[base + i]
+                if (score > maxProb) {
+                    maxProb = score
                     maxIdx = i
                 }
             }
@@ -737,6 +754,9 @@ class PaddleTextRecognizer(
     }
 
     companion object {
+        /** The detection image is at most this many times bigger than the image given to it. */
+        private const val MAX_DET_UPSCALE = 2f
+
         private val NEIGHBOR_DX = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
         private val NEIGHBOR_DY = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
     }
