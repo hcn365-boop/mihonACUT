@@ -7,9 +7,12 @@ import eu.kanade.translation.PageTranslationRenderer
 import eu.kanade.translation.TranslationFont
 import eu.kanade.translation.TranslationStore
 import eu.kanade.translation.model.PageTranslation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import okio.Buffer
-import okio.BufferedSource
 import tachiyomi.core.common.util.system.logcat
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -24,6 +27,8 @@ object PostRead {
     /** Chapter files already read in this run of the app. */
     private val imported = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     /** Call after the saved translations were deleted, so the chapter files are read again when needed. */
     fun forgetImports() = imported.clear()
 
@@ -32,14 +37,15 @@ object PostRead {
 
     /**
      * @param original the bytes of the original page, used when batch processing left the image as it is
-     * @return the page to show, or null when it must stay exactly as it is
+     * @return the page to show, or null when it must stay exactly as it is. A page drawn now is returned as a
+     * bitmap (no encoding and decoding on the way to the screen); its encoded copy is saved in the background.
      */
     fun compose(
         context: Context,
         originalHash: String,
         original: ByteArray,
         found: PostProcessStore.Found,
-    ): BufferedSource? {
+    ): PageColorizer.DisplayResult? {
         val processed = (found as? PostProcessStore.Found.Processed)?.bytes
         val name = translationName(originalHash)
         var saved = TranslationStore.load(context, TranslationStore.Kind.TRANSLATED, name)
@@ -57,11 +63,11 @@ object PostRead {
         }
         val translation = saved?.takeIf { it.blocks.isNotEmpty() }
 
-        if (translation == null) return processed?.let { Buffer().write(it) }
+        if (translation == null) return processed?.let { PageColorizer.DisplayResult.Source(Buffer().write(it)) }
 
-        // Drawing means decoding a big image, drawing the text and encoding it again: far too slow to repeat
-        // every time the page appears. The result is kept, and a new key is made whenever the translation, the
-        // image, the font or the padding changes.
+        // Drawing means decoding a big image and drawing the text: far too slow to repeat every time the page
+        // appears. The result is kept, and a new key is made whenever the translation, the image, the font or
+        // the padding changes.
         val base = processed ?: original
         val font = AiConfig.translation?.font ?: TranslationFont.SYSTEM
         val key = buildString {
@@ -72,12 +78,20 @@ object PostRead {
             append('_').append(font.name)
             append('_').append((AiConfig.translateCollisionPadding * 100).toInt())
         }
-        readCached(context, key)?.let { return Buffer().write(it) }
+        readCached(context, key)?.let { return PageColorizer.DisplayResult.Source(Buffer().write(it)) }
 
-        val drawn = drawOn(context, base, translation)
-            ?: return processed?.let { Buffer().write(it) }
-        saveCached(context, key, drawn)
-        return Buffer().write(drawn)
+        val rendered = renderOn(context, base, translation)
+            ?: return processed?.let { PageColorizer.DisplayResult.Source(Buffer().write(it)) }
+
+        // The viewer takes the bitmap as it is. Encoding it for the cache happens on the side, so the page does
+        // not wait for the JPEG/PNG compression.
+        val bitmap = rendered.bitmap
+        ioScope.launch {
+            runCatching {
+                if (!bitmap.isRecycled) saveCached(context, key, encode(bitmap, rendered.hasAlpha))
+            }
+        }
+        return PageColorizer.DisplayResult.DirectBitmap(bitmap)
     }
 
     private fun cacheDir(context: Context): File = File(context.cacheDir, "post_read")
@@ -107,22 +121,39 @@ object PostRead {
         }
     }
 
-    /** Draws the translation on the image, or returns null if that cannot be done. */
-    fun drawOn(context: Context, bytes: ByteArray, page: PageTranslation): ByteArray? {
+    private class Rendered(val bitmap: Bitmap, val hasAlpha: Boolean)
+
+    /** Decodes the page and draws the translation on it. The caller owns the bitmap that is returned. */
+    private fun renderOn(context: Context, bytes: ByteArray, page: PageTranslation): Rendered? {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        var rendered: Bitmap? = null
         return try {
             val font = AiConfig.translation?.font ?: TranslationFont.SYSTEM
+            val hasAlpha = bitmap.hasAlpha()
             val result = PageTranslationRenderer.render(bitmap, page, font.typeface(context))
-            if (result !== bitmap) rendered = result
-            val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            ByteArrayOutputStream().also { result.compress(format, 95, it) }.toByteArray()
+            if (result !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+            Rendered(result, hasAlpha)
+        } catch (e: Throwable) {
+            logcat(LogPriority.ERROR, e)
+            if (!bitmap.isRecycled) bitmap.recycle()
+            null
+        }
+    }
+
+    private fun encode(bitmap: Bitmap, hasAlpha: Boolean): ByteArray {
+        val format = if (hasAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        return ByteArrayOutputStream().also { bitmap.compress(format, 95, it) }.toByteArray()
+    }
+
+    /** Draws the translation on the image, or returns null if that cannot be done. */
+    fun drawOn(context: Context, bytes: ByteArray, page: PageTranslation): ByteArray? {
+        val rendered = renderOn(context, bytes, page) ?: return null
+        return try {
+            encode(rendered.bitmap, rendered.hasAlpha)
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)
             null
         } finally {
-            rendered?.recycle()
-            bitmap.recycle()
+            if (!rendered.bitmap.isRecycled) rendered.bitmap.recycle()
         }
     }
 }
