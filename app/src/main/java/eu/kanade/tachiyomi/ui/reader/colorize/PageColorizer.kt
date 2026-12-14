@@ -984,7 +984,7 @@ object PageColorizer {
         var retained: Bitmap? = null
         try {
             val result = logStep("5b.renderer.render(blocks=${translatedPage.blocks.size})") {
-                PageTranslationRenderer.render(target, translatedPage, config.font.typeface(context))
+                PageTranslationRenderer.render(target, translatedPage, config.font.typeface(context), inPlace = true)
             }
             if (result !== target) drawn = result
 
