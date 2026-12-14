@@ -18,6 +18,7 @@ import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Rect
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 
@@ -78,12 +79,12 @@ class Anime4kUpscaler(
         }
     }
 
-    override fun process(input: Bitmap, maxPixels: Long, maxSide: Int): Bitmap {
-        val enlarged = upscale(input)
+    override fun process(input: Bitmap, maxPixels: Long, maxSide: Int, cancelCheck: () -> Unit): Bitmap {
+        val enlarged = upscale(input, cancelCheck = cancelCheck)
         return PageResizer.fitTo(enlarged, maxPixels, maxSide)
     }
 
-    fun upscale(input: Bitmap, maxShortSide: Int = 0): Bitmap = Mats().use { m ->
+    fun upscale(input: Bitmap, maxShortSide: Int = 0, cancelCheck: () -> Unit = {}): Bitmap = Mats().use { m ->
         val rgba = m.mat()
         toMat(input, rgba)
         val rgb = m.mat()
@@ -109,7 +110,7 @@ class Anime4kUpscaler(
         val luma = m.mat()
         Core.extractChannel(ycrcb, luma, 0)
         luma.convertTo(luma, CvType.CV_32F, 1.0 / 255.0)
-        val lumaUp = upscaleLuma(luma, m)
+        val lumaUp = upscaleLuma(luma, m, cancelCheck)
         m.free(luma)
 
         // Converting to 8-bit saturates, so values outside 0..1 are clamped.
@@ -151,7 +152,7 @@ class Anime4kUpscaler(
     }
 
     /** Enlarges a single-channel float image (values 0..1) tile by tile. */
-    private fun upscaleLuma(source: Mat, m: Mats): Mat {
+    private fun upscaleLuma(source: Mat, m: Mats, cancelCheck: () -> Unit): Mat {
         val scale = spec.scale
         val tileWidth = spec.tileWidth
         val tileHeight = spec.tileHeight
@@ -166,6 +167,7 @@ class Anime4kUpscaler(
             var x = 0
             while (x < source.cols()) {
                 val w = minOf(coreWidth, source.cols() - x)
+                cancelCheck()
                 Mats().use { t ->
                     // Take the tile plus a margin of real pixels, and repeat the edge where the page ends.
                     val x0 = maxOf(0, x - PAD)
@@ -185,6 +187,15 @@ class Anime4kUpscaler(
                         tileWidth - left - region.cols(),
                         Core.BORDER_REPLICATE,
                     )
+                    // A flat white (or black) tile comes out of the model unchanged: the model is not run for it.
+                    val range = Core.minMaxLoc(tile)
+                    if (range.maxVal - range.minVal <= FLAT_TILE_RANGE &&
+                        (range.minVal >= FLAT_WHITE_MIN || range.maxVal <= FLAT_BLACK_MAX)
+                    ) {
+                        val flatDestination = t.own(Mat(output, Rect(x * scale, y * scale, w * scale, h * scale)))
+                        flatDestination.setTo(Scalar((range.minVal + range.maxVal) / 2.0))
+                        return@use
+                    }
                     tile.get(0, 0, tileBuffer)
 
                     val result = runTile(session, spec.inputName, tileBuffer, tileHeight, tileWidth)
@@ -280,5 +291,10 @@ class Anime4kUpscaler(
         // Margin of real pixels around each tile, so tile borders do not show.
         const val PAD = 16
         const val DEFAULT_TILE = 160
+
+        // Values of the luma tile are 0..1. A tile is flat when it differs by less than 3/255.
+        const val FLAT_TILE_RANGE = 3.0 / 255.0
+        const val FLAT_WHITE_MIN = 235.0 / 255.0
+        const val FLAT_BLACK_MAX = 20.0 / 255.0
     }
 }
