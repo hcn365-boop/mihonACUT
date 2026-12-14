@@ -25,14 +25,26 @@ object PageTranslationRenderer {
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
     private const val VERTICAL_ANGLE = 85f
 
+    private val whitespace = Regex("\\s+")
+
+    /**
+     * @param inPlace draw on [source] itself when it is a mutable ARGB_8888 bitmap, which saves a copy of the
+     * whole page. Only for a caller that no longer needs the clean image. Otherwise (or when [source] cannot be
+     * drawn on) a copy is made. The result is [source] itself when nothing has to be drawn, or when drawn in place.
+     */
     fun render(
         source: Bitmap,
         page: PageTranslation,
         typeface: Typeface = Typeface.DEFAULT,
         boldText: Boolean = true,
+        inPlace: Boolean = false,
     ): Bitmap {
         if (page.imgWidth <= 0f || page.blocks.none { it.translation.isNotBlank() }) return source
-        val output = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        val output = if (inPlace && source.isMutable && source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        }
         val canvas = Canvas(output)
         val scale = output.width / page.imgWidth
 
@@ -190,7 +202,7 @@ object PageTranslationRenderer {
         if (maxLineWidth <= 0) return text
 
         val normalized = text.replace('\n', ' ').trim()
-        val words = normalized.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = normalized.split(whitespace).filter { it.isNotEmpty() }
         if (words.isEmpty()) return ""
 
         val lineBuilder = StringBuilder(normalized.length)
