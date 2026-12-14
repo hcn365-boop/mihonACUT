@@ -208,7 +208,7 @@ class WebtoonPageHolder(
                 val colorizerResult: PageColorizer.DisplayResult? = if (AiConfig.anyEnabled) {
                     streamFn().use { stream ->
                         val original = Buffer().readFrom(stream)
-                        PageColorizer.processForDisplay(context, original)
+                        PageColorizer.processForDisplay(context, original, canUseDirectBitmap)
                     }
                 } else {
                     null
