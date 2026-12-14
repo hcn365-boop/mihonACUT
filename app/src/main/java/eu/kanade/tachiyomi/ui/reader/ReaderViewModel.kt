@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
+import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefetcher
 import eu.kanade.tachiyomi.ui.reader.colorize.PostProcessManager
 import eu.kanade.tachiyomi.ui.reader.loader.ChapterLoader
 import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
@@ -318,6 +319,7 @@ class ReaderViewModel(
             }
         }
         MangaTranslationContext.currentChapterPages = null
+        AiPrefetcher.nextChapterProvider = null
     }
 
     /** The download folder of a chapter, or null when it is not downloaded as a folder. */
@@ -368,6 +370,8 @@ class ReaderViewModel(
                 MangaTranslationContext.update(manga.id, manga.title, source.lang)
                 AiConfig.onMangaChanged()
                 PostProcessManager.ensureLoaded(context)
+                // Lets the background processing continue into the first pages of the next chapter.
+                AiPrefetcher.nextChapterProvider = { state.value.viewerChapters?.nextChapter }
                 MangaTranslationContext.currentChapterPages = {
                     state.value.viewerChapters?.currChapter?.pages.orEmpty().map { page ->
                         { page.stream?.invoke()?.use { it.readBytes() } }
