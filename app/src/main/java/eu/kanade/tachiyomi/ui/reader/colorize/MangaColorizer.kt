@@ -98,8 +98,20 @@ class MangaColorizer(
             val (inferW, inferH) = computeInferenceSize(rgba.cols(), rgba.rows(), supportsDynamicSize)
             val plane = inferW * inferH
 
-            val gray = m.mat()
+            var gray = m.mat()
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+            // A very big page (e.g. an enlarged one) is first averaged down to twice the model size: that is fast,
+            // while the wide Lanczos filter on millions of pixels is not. The last step is still Lanczos.
+            val preWidth = inferW * PRE_REDUCE_FACTOR
+            val preHeight = inferH * PRE_REDUCE_FACTOR
+            if (gray.cols() > preWidth && gray.rows() > preHeight) {
+                val reduced = m.mat()
+                Imgproc.resize(
+                    gray, reduced, Size(preWidth.toDouble(), preHeight.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA,
+                )
+                m.free(gray)
+                gray = reduced
+            }
             val small = m.mat()
             PageResizer.resizeMatLanczos2(gray, small, inferW, inferH)
             m.free(gray)
@@ -386,6 +398,7 @@ class MangaColorizer(
         const val MIN_SIDE = 512
         const val MAX_SIDE = 768
         const val STRIDE = 64
+        private const val PRE_REDUCE_FACTOR = 2
 
         /**
          * Computes aspect-ratio-preserving dimensions within [MIN_SIDE..MAX_SIDE],
