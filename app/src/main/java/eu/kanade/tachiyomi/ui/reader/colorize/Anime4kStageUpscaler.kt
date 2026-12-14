@@ -20,13 +20,22 @@ import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Rect
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 
 /** Something that enlarges (or cleans) a page bitmap. */
 interface PageUpscaler : Closeable {
-    /** @return a new bitmap; the input is not changed or recycled */
-    fun process(input: Bitmap, maxPixels: Long = Long.MAX_VALUE, maxSide: Int = Int.MAX_VALUE): Bitmap
+    /**
+     * @param cancelCheck called before every tile; it throws (e.g. a CancellationException) to stop the work
+     * @return a new bitmap; the input is not changed or recycled
+     */
+    fun process(
+        input: Bitmap,
+        maxPixels: Long = Long.MAX_VALUE,
+        maxSide: Int = Int.MAX_VALUE,
+        cancelCheck: () -> Unit = {},
+    ): Bitmap
 }
 
 /**
@@ -79,7 +88,7 @@ class Anime4kStageUpscaler(
         return lower in restoreNamesLower || (restoreActive && stage.scale > 1)
     }
 
-    override fun process(input: Bitmap, maxPixels: Long, maxSide: Int): Bitmap = Mats().use { m ->
+    override fun process(input: Bitmap, maxPixels: Long, maxSide: Int, cancelCheck: () -> Unit): Bitmap = Mats().use { m ->
         val rgba = m.mat()
         toMat(input, rgba)
         var current = m.mat()
@@ -88,7 +97,7 @@ class Anime4kStageUpscaler(
         for (stage in stages) {
             val inCols = current.cols()
             val inRows = current.rows()
-            var next = runStage(stage, current, m)
+            var next = runStage(stage, current, m, cancelCheck)
             if (isRestoreStage(stage) && (next.cols() != inCols || next.rows() != inRows)) {
                 val matched = m.mat()
                 val interpolation = if (next.cols() > inCols || next.rows() > inRows) {
@@ -128,7 +137,7 @@ class Anime4kStageUpscaler(
     }
 
     /** 8-bit RGB in, 8-bit RGB out, [Stage.scale] times larger. */
-    private fun runStage(stage: Stage, input: Mat, m: Mats): Mat {
+    private fun runStage(stage: Stage, input: Mat, m: Mats, cancelCheck: () -> Unit): Mat {
         val s = stage.scale
         val output = m.own(Mat(input.rows() * s, input.cols() * s, CvType.CV_8UC3))
         val plane = TILE * TILE
@@ -143,6 +152,7 @@ class Anime4kStageUpscaler(
             var x = 0
             while (x < input.cols()) {
                 val w = min(CORE, input.cols() - x)
+                cancelCheck()
                 Mats().use { t ->
                     // The tile plus a margin of real pixels; the edge is repeated where the page ends.
                     val x0 = max(0, x - PAD)
@@ -157,6 +167,15 @@ class Anime4kStageUpscaler(
                         region, tile8, top, TILE - top - region.rows(), left, TILE - left - region.cols(),
                         Core.BORDER_REPLICATE,
                     )
+                    // A flat white (or black) tile, such as a margin or the inside of a bubble, comes out of the
+                    // model unchanged: the model is not run for it.
+                    val flatColor = flatTileColor(tile8, t)
+                    if (flatColor != null) {
+                        val flatDestination = t.own(Mat(output, Rect(x * s, y * s, w * s, h * s)))
+                        flatDestination.setTo(flatColor)
+                        return@use
+                    }
+
                     val tile32 = t.mat()
                     tile8.convertTo(tile32, CvType.CV_32F, 1.0 / 255.0)
                     t.free(tile8)
@@ -260,6 +279,21 @@ class Anime4kStageUpscaler(
     }
 
     /** Releases every Mat created through it, even if processing throws. */
+    /** The colour of the tile when it is flat white or flat black, else null. */
+    private fun flatTileColor(tile: Mat, t: Mats): Scalar? {
+        val values = t.own(tile.reshape(1))
+        val range = Core.minMaxLoc(values)
+        if (range.maxVal - range.minVal > FLAT_TILE_RANGE) return null
+        val mean = Core.mean(tile)
+        val r = mean.`val`[0]
+        val g = mean.`val`[1]
+        val b = mean.`val`[2]
+        val lowest = min(r, min(g, b))
+        val highest = max(r, max(g, b))
+        if (lowest < FLAT_WHITE_MIN && highest > FLAT_BLACK_MAX) return null
+        return Scalar(Math.rint(r), Math.rint(g), Math.rint(b))
+    }
+
     private class Mats : Closeable {
         private val owned = ArrayList<Mat>(16)
 
@@ -285,8 +319,15 @@ class Anime4kStageUpscaler(
     }
 
     companion object {
-        private const val TILE = 256
+        // A bigger tile wastes less on the margins: (TILE / CORE)^2 is the work done per useful pixel
+        // (256 -> 1.78, 384 -> 1.44). Lower it if a model runs out of memory.
+        private const val TILE = 384
         private const val PAD = 32
+
+        /** The largest difference between the values of a tile that is still treated as flat (0..255). */
+        private const val FLAT_TILE_RANGE = 3.0
+        private const val FLAT_WHITE_MIN = 235.0
+        private const val FLAT_BLACK_MAX = 20.0
         private const val CORE = TILE - 2 * PAD
         private const val PROBE = 32
 
