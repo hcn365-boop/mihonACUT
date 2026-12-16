@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
 import androidx.core.view.isVisible
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
@@ -162,6 +165,28 @@ class PagerPageHolder(
     @Volatile
     private var previewReady: CompletableDeferred<Unit>? = null
 
+    /** A small spinner in the corner: shown while the original page is on screen and the processed one is made. */
+    private var processingIndicator: ReaderProgressIndicator? = null
+
+    private fun showProcessingIndicator() {
+        val indicator = processingIndicator ?: ReaderProgressIndicator(context).also { created ->
+            val margin = (PROCESSING_INDICATOR_MARGIN_DP * resources.displayMetrics.density).toInt()
+            created.layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END)
+                .apply { setMargins(margin, margin, margin, margin) }
+            created.scaleX = PROCESSING_INDICATOR_SCALE
+            created.scaleY = PROCESSING_INDICATOR_SCALE
+            created.setProgress(0)
+            addView(created)
+            processingIndicator = created
+        }
+        indicator.show()
+        indicator.bringToFront()
+    }
+
+    private fun hideProcessingIndicator() {
+        processingIndicator?.hide()
+    }
+
     private fun imageConfig() = Config(
         zoomDuration = viewer.config.doubleTapAnimDuration,
         minimumScaleType = viewer.config.imageScaleType,
@@ -182,7 +207,10 @@ class PagerPageHolder(
         val source = withIOContext { streamFn().use { Buffer().readFrom(it) } }
         if (ImageUtil.isAnimatedAndSupported(source)) return false
         previewReady = CompletableDeferred()
-        withUIContext { setImage(source, false, imageConfig()) }
+        withUIContext {
+            setImage(source, false, imageConfig())
+            showProcessingIndicator()
+        }
         return true
     }
 
@@ -237,6 +265,8 @@ class PagerPageHolder(
             withUIContext {
                 setError(e)
             }
+        } finally {
+            hideProcessingIndicator()
         }
     }
 
@@ -425,4 +455,10 @@ class PagerPageHolder(
 private const val PREVIEW_DELAY_MS = 0L
 
 /** The longest wait for the original page to be on screen before the processed one replaces it. */
-private const val PREVIEW_READY_TIMEOUT_MS = 3000L
+private const val PREVIEW_READY_TIMEOUT_MS = 1500L
+
+/** The size of the small spinner shown while the processed page is made, compared to the normal one. */
+private const val PROCESSING_INDICATOR_SCALE = 0.6f
+
+/** The distance of that spinner from the corner of the page. */
+private const val PROCESSING_INDICATOR_MARGIN_DP = 12
