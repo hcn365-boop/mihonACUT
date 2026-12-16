@@ -313,7 +313,8 @@ class PageTextExtractor(
         offsetY: Float,
         isLongPage: Boolean = false,
     ): List<OcrBox> {
-        val filteredBitmap = createOcrGrayscaleFilterBitmap(sourceBitmap)
+        // Without the filter the page goes to ML Kit as it is (and no copy of the page is made).
+        val filteredBitmap = if (USE_OCR_FILTER) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
         return try {
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
             mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
@@ -537,6 +538,12 @@ class PageTextExtractor(
 
     companion object {
         const val DEFAULT_SYMBOL = 15f
+
+        /**
+         * true: ML Kit reads a grayscale copy of the page with more contrast (x1.35, -38).
+         * false: it reads the page as it is.
+         */
+        private const val USE_OCR_FILTER = false
         private const val MIN_BOX_PX = 6f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
