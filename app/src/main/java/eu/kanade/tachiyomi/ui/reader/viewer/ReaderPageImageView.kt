@@ -24,6 +24,7 @@ import coil3.asDrawable
 import coil3.dispose
 import coil3.imageLoader
 import coil3.request.CachePolicy
+import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -60,6 +61,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
     private var pageView: View? = null
 
     private var config: Config? = null
+
+    /** The decoding of a page of a webtoon that has not finished; a newer image makes it useless. */
+    private var loadRequest: Disposable? = null
+
+    /** The zoom and place of the image that is being replaced, applied when the new image is ready. */
+    private var pendingRestore: ViewState? = null
+
+    private class ViewState(val width: Float, val scale: Float, val center: PointF)
 
     var onImageLoaded: (() -> Unit)? = null
     var onImageLoadError: ((Throwable?) -> Unit)? = null
@@ -168,12 +177,40 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
-    fun recycle() = pageView?.let {
-        when (it) {
-            is SubsamplingScaleImageView -> it.recycle()
-            is AppCompatImageView -> it.dispose()
+    /**
+     * Replaces the image on screen by another version of the same page (the original by the processed one).
+     * If the reader had zoomed in, the zoom and the place are kept, scaled to the size of the new image.
+     */
+    fun replaceImage(bitmap: Bitmap, config: Config) = replaceNonAnimated(bitmap, config)
+
+    fun replaceImage(source: BufferedSource, config: Config) = replaceNonAnimated(source, config)
+
+    private fun replaceNonAnimated(data: Any, config: Config) {
+        this.config = config
+        val current = pageView as? SubsamplingScaleImageView
+        val center = current?.center
+        pendingRestore = if (current != null && current.isReady && center != null && current.sWidth > 0 &&
+            current.scale > current.minScale * ZOOMED_FACTOR
+        ) {
+            ViewState(current.sWidth.toFloat(), current.scale, center)
+        } else {
+            null
         }
-        it.isVisible = false
+        prepareNonAnimatedImageView()
+        setNonAnimatedImage(data, config)
+    }
+
+    fun recycle() {
+        loadRequest?.dispose()
+        loadRequest = null
+        pendingRestore = null
+        pageView?.let {
+            when (it) {
+                is SubsamplingScaleImageView -> it.recycle()
+                is AppCompatImageView -> it.dispose()
+            }
+            it.isVisible = false
+        }
     }
 
     /**
@@ -231,6 +268,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun prepareNonAnimatedImageView() {
+        // A request still running for an older image must not show its result after this one.
+        loadRequest?.dispose()
+        loadRequest = null
         if (pageView is SubsamplingScaleImageView) return
         removeView(pageView)
 
@@ -271,6 +311,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    /** Puts back the zoom and place saved by [replaceNonAnimated]. @return true if it did */
+    private fun SubsamplingScaleImageView.restorePendingState(): Boolean {
+        val saved = pendingRestore ?: return false
+        pendingRestore = null
+        if (sWidth <= 0 || saved.width <= 0f) return false
+        val ratio = sWidth / saved.width
+        setScaleAndCenter(saved.scale / ratio, PointF(saved.center.x * ratio, saved.center.y * ratio))
+        return true
+    }
+
     private fun setNonAnimatedImage(
         data: Any,
         config: Config,
@@ -283,7 +333,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
                     setupZoom(config)
-                    if (isVisibleOnScreen()) landscapeZoom(true)
+                    val restored = restorePendingState()
+                    if (!restored && isVisibleOnScreen()) landscapeZoom(true)
                     this@ReaderPageImageView.onImageLoaded()
                 }
 
@@ -331,7 +382,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .customDecoder(true)
                     .crossfade(false)
                     .build()
-                    .let(context.imageLoader::enqueue)
+                    .let { loadRequest = context.imageLoader.enqueue(it) }
             }
             else -> {
                 throw IllegalArgumentException("Not implemented for class ${data::class.simpleName}")
@@ -432,3 +483,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
 }
 
 private const val MAX_ZOOM_SCALE = 5F
+
+/** The image counts as zoomed in when its scale is this much bigger than the smallest one. */
+private const val ZOOMED_FACTOR = 1.05F
