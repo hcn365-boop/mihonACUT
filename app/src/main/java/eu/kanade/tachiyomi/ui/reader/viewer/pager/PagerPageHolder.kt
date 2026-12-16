@@ -455,7 +455,7 @@ class PagerPageHolder(
 private const val PREVIEW_DELAY_MS = 0L
 
 /** The longest wait for the original page to be on screen before the processed one replaces it. */
-private const val PREVIEW_READY_TIMEOUT_MS = 1500L
+private const val PREVIEW_READY_TIMEOUT_MS = 3000L
 
 /** The size of the small spinner shown while the processed page is made, compared to the normal one. */
 private const val PROCESSING_INDICATOR_SCALE = 0.6f
