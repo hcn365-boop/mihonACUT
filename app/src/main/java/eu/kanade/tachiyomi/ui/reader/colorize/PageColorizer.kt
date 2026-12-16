@@ -71,9 +71,11 @@ object PageColorizer {
 
     /**
      * Pages whose short side is at least this many pixels are read (OCR) from the original image right away,
-     * while the image steps run. Smaller pages wait for the enlarged image, which reads better.
+     * while the image steps run. Off (Int.MAX_VALUE): the text is read from the image the image steps made
+     * (enlarged / colorized), as it always was, because that image reads better. Use a value such as 900 to read
+     * big pages earlier, from the original.
      */
-    private const val EARLY_OCR_MIN_SHORT_SIDE = 900
+    private const val EARLY_OCR_MIN_SHORT_SIDE = Int.MAX_VALUE
 
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
     private const val DEFAULT_COLORIZE_FILTER_GREEN = 255
