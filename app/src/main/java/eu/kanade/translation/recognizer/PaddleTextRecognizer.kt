@@ -167,7 +167,7 @@ class PaddleTextRecognizer(
                 else -> 960f
             }
 
-            // A small crop is not blown up to the full detection size: that multiplies the work for nothing.
+            // MAX_DET_UPSCALE limits how much a small image is blown up for the detection (no limit by default).
             val scale = min(min(limit / bitmap.width, limit / bitmap.height), MAX_DET_UPSCALE)
             var targetW = (bitmap.width * scale).toInt()
             var targetH = (bitmap.height * scale).toInt()
@@ -754,8 +754,11 @@ class PaddleTextRecognizer(
     }
 
     companion object {
-        /** The detection image is at most this many times bigger than the image given to it. */
-        private const val MAX_DET_UPSCALE = 2f
+        /**
+         * The detection image is at most this many times bigger than the image given to it. No limit by default
+         * (small text is found better when a small crop is enlarged). A value such as 2f makes crops much faster.
+         */
+        private const val MAX_DET_UPSCALE = Float.MAX_VALUE
 
         private val NEIGHBOR_DX = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
         private val NEIGHBOR_DY = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
