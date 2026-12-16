@@ -18,11 +18,16 @@ import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import eu.kanade.tachiyomi.widget.ViewPagerAdapter
+import java.io.InputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import okio.Buffer
 import okio.BufferedSource
@@ -144,7 +149,41 @@ class PagerPageHolder(
 
     private sealed interface PreparedImage {
         class DirectBitmap(val bitmap: Bitmap, val background: Drawable?) : PreparedImage
-        class Source(val source: BufferedSource, val isAnimated: Boolean, val background: Drawable?) : PreparedImage
+        class Source(
+            val source: BufferedSource,
+            val isAnimated: Boolean,
+            val background: Drawable?,
+            /** Nothing was processed: this is the original page, which may already be on screen. */
+            val unchanged: Boolean = false,
+        ) : PreparedImage
+    }
+
+    /** Completed when the original page, shown while the processed one is being made, is on screen. */
+    @Volatile
+    private var previewReady: CompletableDeferred<Unit>? = null
+
+    private fun imageConfig() = Config(
+        zoomDuration = viewer.config.doubleTapAnimDuration,
+        minimumScaleType = viewer.config.imageScaleType,
+        cropBorders = viewer.config.imageCropBorders,
+        zoomStartPosition = viewer.config.imageZoomType,
+        landscapeZoom = viewer.config.landscapeZoom,
+    )
+
+    /** The original page is shown first only when it is what the viewer would show (no split, no rotation). */
+    private fun canShowPreview(): Boolean =
+        AiConfig.anyEnabled && !viewer.config.dualPageRotateToFit && !viewer.config.dualPageSplit
+
+    /**
+     * Shows the original page while the processed one is made.
+     * @return false if nothing was shown (an animated image)
+     */
+    private suspend fun showPreview(streamFn: () -> InputStream): Boolean {
+        val source = withIOContext { streamFn().use { Buffer().readFrom(it) } }
+        if (ImageUtil.isAnimatedAndSupported(source)) return false
+        previewReady = CompletableDeferred()
+        withUIContext { setImage(source, false, imageConfig()) }
+        return true
     }
 
     /**
@@ -156,69 +195,36 @@ class PagerPageHolder(
         val streamFn = page.stream ?: return
 
         try {
-            val prepared = withIOContext {
-                val canUseDirectBitmap = AiConfig.anyEnabled &&
-                    !viewer.config.dualPageRotateToFit &&
-                    !viewer.config.dualPageSplit
-
-                val colorizerResult: PageColorizer.DisplayResult? = if (AiConfig.anyEnabled) {
-                    streamFn().use { stream ->
-                        val original = Buffer().readFrom(stream)
-                        PageColorizer.processForDisplay(context, original, canUseDirectBitmap)
-                    }
-                } else {
-                    null
+            var previewShown = false
+            val prepared = coroutineScope {
+                val processing = async { prepareImage(streamFn) }
+                if (canShowPreview()) {
+                    // A page that is ready at once (already in the cache) needs no preview.
+                    val early = withTimeoutOrNull(PREVIEW_DELAY_MS) { processing.await() }
+                    if (early == null) previewShown = showPreview(streamFn)
                 }
-
-                if (canUseDirectBitmap && colorizerResult is PageColorizer.DisplayResult.DirectBitmap) {
-                    val bmp = colorizerResult.bitmap
-                    if (!bmp.isRecycled) {
-                        return@withIOContext PreparedImage.DirectBitmap(bmp, background = null)
-                    }
-                }
-
-                val baseSource: BufferedSource = when (colorizerResult) {
-                    is PageColorizer.DisplayResult.Source -> colorizerResult.source
-                    is PageColorizer.DisplayResult.DirectBitmap -> {
-                        streamFn().use { stream ->
-                            Buffer().readFrom(stream)
-                        }
-                    }
-                    null -> {
-                        streamFn().use { stream ->
-                            Buffer().readFrom(stream)
-                        }
-                    }
-                }
-
-                val finalSource = process(page, baseSource)
-                val isAnimated = ImageUtil.isAnimatedAndSupported(finalSource)
-                val background = if (!isAnimated && viewer.config.automaticBackground) {
-                    ImageUtil.chooseBackground(context, finalSource.peek().inputStream())
-                } else {
-                    null
-                }
-                PreparedImage.Source(finalSource, isAnimated, background)
+                processing.await()
             }
 
             AiPrefetcher.onPageShown(context, page)
+            // The new image goes in after the preview is on screen, so the two never overlap.
+            if (previewShown) withTimeoutOrNull(PREVIEW_READY_TIMEOUT_MS) { previewReady?.await() }
             withUIContext {
-                val imageConfig = Config(
-                    zoomDuration = viewer.config.doubleTapAnimDuration,
-                    minimumScaleType = viewer.config.imageScaleType,
-                    cropBorders = viewer.config.imageCropBorders,
-                    zoomStartPosition = viewer.config.imageZoomType,
-                    landscapeZoom = viewer.config.landscapeZoom,
-                )
+                val pageImageConfig = imageConfig()
                 when (prepared) {
                     is PreparedImage.DirectBitmap -> {
-                        setImage(prepared.bitmap, imageConfig)
+                        if (previewShown) replaceImage(prepared.bitmap, pageImageConfig) else setImage(prepared.bitmap, pageImageConfig)
                         if (prepared.background != null) {
                             pageBackground = prepared.background
                         }
                     }
                     is PreparedImage.Source -> {
-                        setImage(prepared.source, prepared.isAnimated, imageConfig)
+                        if (previewShown && !prepared.isAnimated) {
+                            // Nothing to replace when the page was not changed.
+                            if (!prepared.unchanged) replaceImage(prepared.source, pageImageConfig)
+                        } else {
+                            setImage(prepared.source, prepared.isAnimated, pageImageConfig)
+                        }
                         if (!prepared.isAnimated) {
                             pageBackground = prepared.background
                         }
@@ -232,6 +238,57 @@ class PagerPageHolder(
                 setError(e)
             }
         }
+    }
+
+    /** Makes the page that will be shown (processed if the AI features are on). */
+    private suspend fun prepareImage(streamFn: () -> InputStream): PreparedImage = withIOContext {
+        val canUseDirectBitmap = AiConfig.anyEnabled &&
+            !viewer.config.dualPageRotateToFit &&
+            !viewer.config.dualPageSplit
+
+        var originalSource: BufferedSource? = null
+        val colorizerResult: PageColorizer.DisplayResult? = if (AiConfig.anyEnabled) {
+            streamFn().use { stream ->
+                val original = Buffer().readFrom(stream)
+                originalSource = original
+                PageColorizer.processForDisplay(context, original, canUseDirectBitmap)
+            }
+        } else {
+            null
+        }
+
+        if (canUseDirectBitmap && colorizerResult is PageColorizer.DisplayResult.DirectBitmap) {
+            val bmp = colorizerResult.bitmap
+            if (!bmp.isRecycled) {
+                return@withIOContext PreparedImage.DirectBitmap(bmp, background = null)
+            }
+        }
+
+        val baseSource: BufferedSource = when (colorizerResult) {
+            is PageColorizer.DisplayResult.Source -> colorizerResult.source
+            is PageColorizer.DisplayResult.DirectBitmap -> {
+                streamFn().use { stream ->
+                    Buffer().readFrom(stream)
+                }
+            }
+            null -> {
+                streamFn().use { stream ->
+                    Buffer().readFrom(stream)
+                }
+            }
+        }
+
+        val finalSource = process(page, baseSource)
+        val isAnimated = ImageUtil.isAnimatedAndSupported(finalSource)
+        val background = if (!isAnimated && viewer.config.automaticBackground) {
+            ImageUtil.chooseBackground(context, finalSource.peek().inputStream())
+        } else {
+            null
+        }
+        val unchanged = colorizerResult is PageColorizer.DisplayResult.Source &&
+            colorizerResult.source === originalSource &&
+            finalSource === baseSource
+        PreparedImage.Source(finalSource, isAnimated, background, unchanged)
     }
 
     private fun process(page: ReaderPage, imageSource: BufferedSource): BufferedSource {
@@ -302,6 +359,7 @@ class PagerPageHolder(
     override fun onImageLoaded() {
         super.onImageLoaded()
         progressIndicator?.hide()
+        previewReady?.complete(Unit)
     }
 
     /**
@@ -358,3 +416,13 @@ class PagerPageHolder(
         errorLayout = null
     }
 }
+
+/**
+ * The original page appears only if the processed one is not ready after this many milliseconds.
+ * 0: it appears at once whenever the AI features are on. A value such as 250 avoids a flash of the original
+ * on a page that was already processed (in the cache).
+ */
+private const val PREVIEW_DELAY_MS = 0L
+
+/** The longest wait for the original page to be on screen before the processed one replaces it. */
+private const val PREVIEW_READY_TIMEOUT_MS = 3000L
