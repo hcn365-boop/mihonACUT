@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -204,6 +205,35 @@ class WebtoonPageHolder(
     @Volatile
     private var previewReady: CompletableDeferred<Unit>? = null
 
+    /** A small spinner in the corner: shown while the original page is on screen and the processed one is made. */
+    private var processingContainer: FrameLayout? = null
+    private var processingIndicator: ReaderProgressIndicator? = null
+
+    private fun showProcessingIndicator() {
+        if (processingIndicator == null) {
+            // Like the normal spinner, it sits in the first screen of the page (the page itself can be very tall).
+            val container = FrameLayout(context)
+            frame.addView(container, MATCH_PARENT, parentHeight)
+            val margin = (PROCESSING_INDICATOR_MARGIN_DP * context.resources.displayMetrics.density).toInt()
+            val created = ReaderProgressIndicator(context).apply {
+                layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END)
+                    .apply { setMargins(margin, margin, margin, margin) }
+                scaleX = PROCESSING_INDICATOR_SCALE
+                scaleY = PROCESSING_INDICATOR_SCALE
+                setProgress(0)
+            }
+            container.addView(created)
+            processingContainer = container
+            processingIndicator = created
+        }
+        processingContainer?.isVisible = true
+        processingIndicator?.show()
+    }
+
+    private fun hideProcessingIndicator() {
+        processingContainer?.isVisible = false
+    }
+
     private fun imageConfig() = ReaderPageImageView.Config(
         zoomDuration = viewer.config.doubleTapAnimDuration,
         minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
@@ -222,7 +252,10 @@ class WebtoonPageHolder(
         val source = withIOContext { streamFn().use { Buffer().readFrom(it) } }
         if (ImageUtil.isAnimatedAndSupported(source)) return false
         previewReady = CompletableDeferred()
-        withUIContext { frame.setImage(source, false, imageConfig()) }
+        withUIContext {
+            frame.setImage(source, false, imageConfig())
+            showProcessingIndicator()
+        }
         return true
     }
 
@@ -272,6 +305,8 @@ class WebtoonPageHolder(
             withUIContext {
                 setError(e)
             }
+        } finally {
+            hideProcessingIndicator()
         }
     }
 
@@ -432,3 +467,9 @@ private const val PREVIEW_DELAY_MS = 0L
 
 /** The longest wait for the original page to be on screen before the processed one replaces it. */
 private const val PREVIEW_READY_TIMEOUT_MS = 3000L
+
+/** The size of the small spinner shown while the processed page is made, compared to the normal one. */
+private const val PROCESSING_INDICATOR_SCALE = 0.6f
+
+/** The distance of that spinner from the corner of the page. */
+private const val PROCESSING_INDICATOR_MARGIN_DP = 12
