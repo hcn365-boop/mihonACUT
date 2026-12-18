@@ -50,7 +50,9 @@ internal fun ColumnScope.UpscalePage(viewModel: ReaderSettingsViewModel) {
 
 @Composable
 internal fun ColumnScope.TranslatePage(viewModel: ReaderSettingsViewModel) {
-    TranslationSection(MangaScope(viewModel.preferences), inReader = true)
+    val prefs = MangaScope(viewModel.preferences)
+    TranslationSection(prefs, inReader = true)
+    OcrAdvancedSection(prefs)
 }
 
 /**
@@ -119,7 +121,12 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     if (enabled) {
         IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
-        SteppedIntSlider("Sharpness & color boost", prefs.colorizeHueShift, step = 20, range = 0..18) { "$it" }
+        SteppedIntSlider(
+            label = stringResource(MR.strings.ai_colorize_sharpness_boost),
+            pref = prefs.colorizeHueShift,
+            step = 20,
+            range = 0..18,
+        ) { "$it" }
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
         CheckboxItem(
             label = stringResource(MR.strings.ai_colorize_saturation_enabled),
@@ -184,6 +191,7 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
 @Composable
 internal fun PerformanceSettings(prefs: AiPrefs) {
     AccelerationSection(prefs)
+    AiDisplaySection(prefs)
     ScaledSlider(stringResource(MR.strings.ai_memory_budget), prefs.aiMemoryBudgetMb, 128, 2..48)
     ScaledSlider(stringResource(MR.strings.ai_cache_size), prefs.aiCacheSizeMb, 256, 1..32)
     IntSlider(stringResource(MR.strings.ai_page_preload), prefs.pagePreloadCount, 1..16) { "$it" }
