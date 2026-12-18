@@ -291,6 +291,48 @@ class ReaderPreferences(
     val translateHybridPaddleBox: Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_hybrid_paddle_box", false)
 
+    // region Advanced AI options
+
+    // Text reading (can be kept per manga)
+    val translateOcrFilter: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_ocr_filter", false)
+
+    val translatePaddleSharpen: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_paddle_sharpen", true)
+
+    val translatePaddleLimitUpscale: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_paddle_limit_upscale", false)
+
+    val translateOcrOnOriginal: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_ocr_on_original", false)
+
+    val translateBubbleDetector: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_bubble_detector", true)
+
+    val translateBubbleFreeText: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_bubble_free_text", true)
+
+    // Percent of a detected lettering that ML Kit's boxes must cover for it to count as already read
+    val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 35)
+
+    // Hardware and display (always the general settings)
+    val aiFastCoresOnly: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_fast_cores_only", true)
+
+    val aiThreadSpinning: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_thread_spinning", true)
+
+    val aiNnapiFp16: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_nnapi_fp16", false)
+
+    val aiNnapiAcceleratorsOnly: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_ai_nnapi_accelerators_only", false)
+
+    val aiShowOriginalFirst: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_show_original_first", true)
+
+    val aiPreviewDelayMs: Preference<Int> = preferenceStore.getInt("pref_ai_preview_delay_ms", 0)
+
+    val aiProcessingIndicator: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_ai_processing_indicator", true)
+
+    // endregion
+
     val translationFont: Preference<String> = preferenceStore.getString("pref_translate_font", "SYSTEM")
 
     val translatePagesPerRequest: Preference<Int> = preferenceStore.getInt("pref_translate_pages_per_request", 4)
