@@ -276,4 +276,3 @@ class AiPrefs(
         copy(base.translateBubbleCovered)
     }
 }
-6
