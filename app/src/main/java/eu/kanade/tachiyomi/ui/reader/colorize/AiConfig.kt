@@ -106,8 +106,10 @@ class AiSnapshot(
     val showOriginalFirst: Boolean = true,
     val previewDelayMs: Long = 0L,
     val processingIndicator: Boolean = true,
-    /** Translation settings, or null when translation is off. */
+    /** Translation settings, or null when translation is off (or hidden, see [translationHidden]). */
     val translation: TranslationConfig? = null,
+    /** The translation is on but hidden to show the pages as they are. Only the reader's snapshot is ever hidden. */
+    val translationHidden: Boolean = false,
     val translateCollisionPadding: Float = 1.3f,
     /** 1 = colors as they are; more makes the colors of processed pages stronger. */
     val saturation: Float = 1.3f,
@@ -179,6 +181,9 @@ object AiConfig {
     val previewDelayMs: Long get() = s.previewDelayMs
     val processingIndicator: Boolean get() = s.processingIndicator
     val translation: TranslationConfig? get() = s.translation
+
+    /** true: the reader shows the text of the pages as it is, while the translation stays on and saved. */
+    val translationHidden: Boolean get() = s.translationHidden
     val translateCollisionPadding: Float get() = s.translateCollisionPadding
     val saturation: Float get() = s.saturation
 
@@ -312,6 +317,8 @@ object AiConfig {
     ): AiSnapshot {
         val upscaleOn = p.upscaleEnabled.get()
         val restoreModel = p.upscaleRestoreModel.get()
+        // Only the reader hides the translation; a job that processes downloaded chapters always translates.
+        val hideTranslation = mangaId == null && p.translateEnabled.get() && p.translateShowOriginal.get()
         return AiSnapshot(
             colorizeEnabled = p.colorizeEnabled.get(),
             colorizeUseSam = p.colorizeUseSam.get(),
@@ -344,7 +351,8 @@ object AiConfig {
             showOriginalFirst = p.aiShowOriginalFirst.get(),
             previewDelayMs = p.aiPreviewDelayMs.get().coerceIn(0, 2000).toLong(),
             processingIndicator = p.aiProcessingIndicator.get(),
-            translation = buildTranslation(p),
+            translation = if (hideTranslation) null else buildTranslation(p),
+            translationHidden = hideTranslation,
             translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
             saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
             mangaTitle = mangaTitle,
