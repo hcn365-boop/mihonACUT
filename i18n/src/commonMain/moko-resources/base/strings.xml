@@ -703,7 +703,6 @@
     <string name="pref_enable_acra">Send crash reports</string>
     <string name="pref_acra_summary">Helps fix any bugs. No sensitive data will be sent</string>
 
-
     <!-- More -->
     <string name="fdroid_warning">F-Droid builds are not officially supported.\nTap to learn more.</string>
     <string name="label_downloaded_only">Downloaded only</string>
@@ -712,7 +711,6 @@
     <string name="pref_incognito_mode_extension_summary">Pause reading history for extension</string>
     <string name="notification_incognito_text">Disable incognito mode</string>
     <string name="downloaded_only_summary">Filters all entries in your library</string>
-
 
     <!-- Login dialog -->
     <string name="login_title">Log in to %1$s</string>
@@ -1205,4 +1203,45 @@
     <string name="ai_translate_delete_confirm_title">%1$s?</string>
     <string name="ai_translate_deleted_count">Deleted %1$d saved texts</string>
     <string name="ai_translate_deleted_done">Deleted</string>
+
+    <!-- AI Acceleration & Runtime -->
+    <string name="ai_accel_backends_desc">CPU: the default kernels. XNNPACK: faster CPU kernels for float32 models (falls back to CPU). NNAPI: the phone\'s NPU or GPU, chosen by its driver, which Android does not let us name. AUTO: tries NNAPI, then XNNPACK, then CPU, and keeps the first one that starts.</string>
+    <string name="ai_fast_cores_only">Automatic threads: use only the fast cores of the phone</string>
+    <string name="ai_thread_spinning">Threads keep working between steps (faster, but the phone gets hotter)</string>
+    <string name="ai_nnapi_fp16">NNAPI: allow half precision (faster on accelerators, the colors can change a little)</string>
+    <string name="ai_nnapi_accelerators_only">NNAPI: real accelerators only (never the NNAPI processor emulation)</string>
+    <string name="ai_accel_reload_notice">A change of these settings makes the models load again on the next page.</string>
+
+    <!-- AI Colorize Extra -->
+    <string name="ai_colorize_sharpness_boost">Sharpness &amp; color boost</string>
+
+    <!-- AI Batch Processing -->
+    <string name="ai_batch_auto_process">Process chapters automatically after they are downloaded</string>
+    <string name="ai_batch_use_processed">Use the processed pages when reading</string>
+    <string name="ai_batch_keep_originals">Keep the original pages</string>
+    <string name="ai_batch_replace_warning">Each processed page replaces its original. This cannot be undone, and a chapter processed this way cannot be processed again.</string>
+    <string name="ai_batch_draw_translation">Draw the translation into the images (permanent)</string>
+    <string name="ai_batch_draw_translation_desc">The text becomes part of the image. To change the translation or the font later, the chapter has to be processed again from the original pages.</string>
+    <string name="ai_batch_keep_translation_json">Keep the translation next to the chapter (json files)</string>
+    <string name="ai_batch_processed_folder_info">Processed pages are saved in a folder named \"processed\" inside the chapter\'s download folder, next to the original pages, which are never changed.</string>
+    <string name="ai_batch_recommended_values">Recommended values for batch processing</string>
+    <string name="ai_batch_recommended_desc">Wider page limits and bigger translation requests, because nothing waits for the reader here. The limit on the size of the result stays, since the reader opens the processed pages.</string>
+    <string name="ai_batch_copy_realtime">Copy the real-time settings here</string>
+    <string name="ai_batch_section_colorize">Colorize</string>
+    <string name="ai_batch_section_upscale">Upscale</string>
+    <string name="ai_batch_section_translate">Translate</string>
+
+    <!-- AI OCR Advanced & Page Display -->
+    <string name="ai_ocr_advanced_title">Text reading (advanced)</string>
+    <string name="ai_ocr_contrast_filter">Contrast filter before ML Kit (grayscale, more contrast)</string>
+    <string name="ai_ocr_paddle_sharpen">Sharpen each crop before the second recognizer (Paddle) reads it</string>
+    <string name="ai_ocr_paddle_limit_upscale">Limit how much a small crop is enlarged for text detection (faster, may miss tiny text)</string>
+    <string name="ai_ocr_on_original">Read the text from the original image while the page is processed (faster, may read worse)</string>
+    <string name="ai_ocr_bubble_detector">Bubble detector: find text that ML Kit missed (hybrid mode, needs the model file)</string>
+    <string name="ai_ocr_bubble_free_text">Also text outside the bubbles (sound effects, captions)</string>
+    <string name="ai_ocr_bubble_covered">Text counts as already read when ML Kit covers</string>
+    <string name="ai_display_section_title">Page display</string>
+    <string name="ai_display_show_original_first">Show the original page while the processed one is being made</string>
+    <string name="ai_display_preview_delay">Wait before showing it (a page that is ready sooner is shown without it)</string>
+    <string name="ai_display_processing_indicator">Small spinner in the corner while the processed page is made</string>
 </resources>
