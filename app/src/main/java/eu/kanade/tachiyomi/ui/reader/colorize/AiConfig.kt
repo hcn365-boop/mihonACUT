@@ -36,6 +36,19 @@ class TranslationConfig(
     val auto: AutoLanguageOptions,
     val filter: PageFilterOptions,
     val hybridPaddleBox: Boolean = false,
+    /** ML Kit reads a grayscale copy of the page with more contrast. */
+    val ocrFilter: Boolean = false,
+    /** The second recognizer (Paddle) raises the contrast and sharpens each crop before reading it. */
+    val paddleSharpen: Boolean = true,
+    /** Small crops are not enlarged more than twice for the detection of the second recognizer. */
+    val paddleLimitUpscale: Boolean = false,
+    /** The text is read from the original image, at the same time as the image steps. */
+    val ocrOnOriginal: Boolean = false,
+    /** The bubble detector looks for text that ML Kit missed (hybrid mode). */
+    val bubbleDetector: Boolean = true,
+    val bubbleFreeText: Boolean = true,
+    /** Detected lettering counts as already read when ML Kit's boxes cover this part of it (0..1). */
+    val bubbleCoveredFraction: Float = 0.35f,
 ) {
     /** The settings with the page language chosen for the manga being processed (when auto language is on). */
     fun effectiveSettings(): TranslatorSettings {
@@ -81,8 +94,18 @@ class AiSnapshot(
     val upscalePreload: Int = 2,
     val colorizeAcceleration: Acceleration = Acceleration.CPU,
     val upscaleAcceleration: Acceleration = Acceleration.CPU,
-    /** CPU threads for the AI models; 0 lets ONNX Runtime decide. */
+    /** CPU threads for the AI models; 0 is automatic. */
     val aiThreads: Int = 0,
+    /** Automatic threads: only the fast cores of the phone. */
+    val aiFastCoresOnly: Boolean = true,
+    /** The threads of ONNX Runtime keep working between two steps (faster, hotter). */
+    val aiThreadSpinning: Boolean = true,
+    val aiNnapiFp16: Boolean = false,
+    val aiNnapiAcceleratorsOnly: Boolean = false,
+    /** The reader shows the original page while the processed one is made. */
+    val showOriginalFirst: Boolean = true,
+    val previewDelayMs: Long = 0L,
+    val processingIndicator: Boolean = true,
     /** Translation settings, or null when translation is off. */
     val translation: TranslationConfig? = null,
     val translateCollisionPadding: Float = 1.3f,
@@ -148,6 +171,13 @@ object AiConfig {
     val colorizeAcceleration: Acceleration get() = s.colorizeAcceleration
     val upscaleAcceleration: Acceleration get() = s.upscaleAcceleration
     val aiThreads: Int get() = s.aiThreads
+    val aiFastCoresOnly: Boolean get() = s.aiFastCoresOnly
+    val aiThreadSpinning: Boolean get() = s.aiThreadSpinning
+    val aiNnapiFp16: Boolean get() = s.aiNnapiFp16
+    val aiNnapiAcceleratorsOnly: Boolean get() = s.aiNnapiAcceleratorsOnly
+    val showOriginalFirst: Boolean get() = s.showOriginalFirst
+    val previewDelayMs: Long get() = s.previewDelayMs
+    val processingIndicator: Boolean get() = s.processingIndicator
     val translation: TranslationConfig? get() = s.translation
     val translateCollisionPadding: Float get() = s.translateCollisionPadding
     val saturation: Float get() = s.saturation
@@ -307,6 +337,13 @@ object AiConfig {
             colorizeAcceleration = Acceleration.fromName(p.colorizeAcceleration.get()),
             upscaleAcceleration = Acceleration.fromName(p.upscaleAcceleration.get()),
             aiThreads = p.aiThreads.get(),
+            aiFastCoresOnly = p.aiFastCoresOnly.get(),
+            aiThreadSpinning = p.aiThreadSpinning.get(),
+            aiNnapiFp16 = p.aiNnapiFp16.get(),
+            aiNnapiAcceleratorsOnly = p.aiNnapiAcceleratorsOnly.get(),
+            showOriginalFirst = p.aiShowOriginalFirst.get(),
+            previewDelayMs = p.aiPreviewDelayMs.get().coerceIn(0, 2000).toLong(),
+            processingIndicator = p.aiProcessingIndicator.get(),
             translation = buildTranslation(p),
             translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
             saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
@@ -365,6 +402,13 @@ object AiConfig {
                 skipSameLanguage = p.translateSkipSameLanguage.get(),
             ),
             hybridPaddleBox = p.translateHybridPaddleBox.get(),
+            ocrFilter = p.translateOcrFilter.get(),
+            paddleSharpen = p.translatePaddleSharpen.get(),
+            paddleLimitUpscale = p.translatePaddleLimitUpscale.get(),
+            ocrOnOriginal = p.translateOcrOnOriginal.get(),
+            bubbleDetector = p.translateBubbleDetector.get(),
+            bubbleFreeText = p.translateBubbleFreeText.get(),
+            bubbleCoveredFraction = p.translateBubbleCovered.get().coerceIn(5, 95) / 100f,
         )
     }
 }
