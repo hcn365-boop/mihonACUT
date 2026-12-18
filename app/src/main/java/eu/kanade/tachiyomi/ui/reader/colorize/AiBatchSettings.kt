@@ -15,7 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 
 /**
@@ -28,39 +30,36 @@ internal fun BatchSettings(base: ReaderPreferences) {
     val prefs = remember { AiPrefs(base, null, "_post") }
     var open by remember { mutableIntStateOf(-1) }
 
-    CheckboxItem(label = "Process chapters automatically after they are downloaded", pref = base.postProcessAuto)
-    CheckboxItem(label = "Use the processed pages when reading", pref = base.postUseProcessed)
+    CheckboxItem(label = stringResource(MR.strings.ai_batch_auto_process), pref = base.postProcessAuto)
+    CheckboxItem(label = stringResource(MR.strings.ai_batch_use_processed), pref = base.postUseProcessed)
 
     // Three independent options. The last one only matters when the translation is not drawn into the images.
     val keepOriginals by base.postKeepOriginals.collectAsState()
     val inImages by base.postTranslationInImages.collectAsState()
-    CheckboxItem(label = "Keep the original pages", pref = base.postKeepOriginals)
+    CheckboxItem(label = stringResource(MR.strings.ai_batch_keep_originals), pref = base.postKeepOriginals)
     if (!keepOriginals) {
         Text(
-            text = "Each processed page replaces its original. This cannot be undone, and a chapter processed " +
-                "this way cannot be processed again.",
+            text = stringResource(MR.strings.ai_batch_replace_warning),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
     }
-    CheckboxItem(label = "Draw the translation into the images (permanent)", pref = base.postTranslationInImages)
+    CheckboxItem(label = stringResource(MR.strings.ai_batch_draw_translation), pref = base.postTranslationInImages)
     if (inImages) {
         Text(
-            text = "The text becomes part of the image. To change the translation or the font later, the " +
-                "chapter has to be processed again from the original pages.",
+            text = stringResource(MR.strings.ai_batch_draw_translation_desc),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
     } else {
         CheckboxItem(
-            label = "Keep the translation next to the chapter (json files)",
+            label = stringResource(MR.strings.ai_batch_keep_translation_json),
             pref = base.postTranslationInFolder,
         )
     }
     Text(
-        text = "Processed pages are saved in a folder named \"processed\" inside the chapter's download folder, " +
-            "next to the original pages, which are never changed.",
+        text = stringResource(MR.strings.ai_batch_processed_folder_info),
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
     )
@@ -68,11 +67,10 @@ internal fun BatchSettings(base: ReaderPreferences) {
         onClick = { prefs.applyBatchDefaults() },
         modifier = Modifier.padding(horizontal = 8.dp),
     ) {
-        Text("Recommended values for batch processing")
+        Text(stringResource(MR.strings.ai_batch_recommended_values))
     }
     Text(
-        text = "Wider page limits and bigger translation requests, because nothing waits for the reader here. " +
-            "The limit on the size of the result stays, since the reader opens the processed pages.",
+        text = stringResource(MR.strings.ai_batch_recommended_desc),
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
     )
@@ -80,13 +78,18 @@ internal fun BatchSettings(base: ReaderPreferences) {
         onClick = { prefs.copyGeneralSettings() },
         modifier = Modifier.padding(horizontal = 8.dp),
     ) {
-        Text("Copy the real-time settings here")
+        Text(stringResource(MR.strings.ai_batch_copy_realtime))
     }
 
-    Section("Colorize", open == 0, { open = if (open == 0) -1 else 0 }) { ColorizeSettings(prefs) }
-    Section("Upscale", open == 1, { open = if (open == 1) -1 else 1 }) { UpscaleSettings(prefs) }
-    Section("Translate", open == 2, { open = if (open == 2) -1 else 2 }) {
+    Section(stringResource(MR.strings.ai_batch_section_colorize), open == 0, { open = if (open == 0) -1 else 0 }) {
+        ColorizeSettings(prefs)
+    }
+    Section(stringResource(MR.strings.ai_batch_section_upscale), open == 1, { open = if (open == 1) -1 else 1 }) {
+        UpscaleSettings(prefs)
+    }
+    Section(stringResource(MR.strings.ai_batch_section_translate), open == 2, { open = if (open == 2) -1 else 2 }) {
         TranslationSection(prefs, inReader = false)
+        OcrAdvancedSection(prefs)
     }
 }
 
