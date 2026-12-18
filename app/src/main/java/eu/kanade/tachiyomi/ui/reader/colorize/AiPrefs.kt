@@ -85,6 +85,7 @@ class AiPrefs(
     val colorizeAcceleration: Preference<String> = base.colorizeAcceleration
     val upscaleAcceleration: Preference<String> = base.upscaleAcceleration
     val aiThreads: Preference<Int> = base.aiThreads
+    val translateShowOriginal: Preference<Boolean> = base.translateShowOriginal
     val aiFastCoresOnly: Preference<Boolean> = base.aiFastCoresOnly
     val aiThreadSpinning: Preference<Boolean> = base.aiThreadSpinning
     val aiNnapiFp16: Preference<Boolean> = base.aiNnapiFp16
@@ -126,6 +127,7 @@ class AiPrefs(
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
         upscaleFinalPassEnabled, upscaleFinalPassKeepSize, upscaleFinalPassMaxMegapixels,
+        translateShowOriginal,
     ) + translationPrefs
 
     /** Settings of the phone and of the queues: a change does not reload pages. */
@@ -195,6 +197,7 @@ class AiPrefs(
         reset(translateBubbleDetector)
         reset(translateBubbleFreeText)
         reset(translateBubbleCovered)
+        reset(translateShowOriginal)
         reset(aiFastCoresOnly)
         reset(aiThreadSpinning)
         reset(aiNnapiFp16)
