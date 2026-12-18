@@ -47,6 +47,8 @@ object PostRead {
         found: PostProcessStore.Found,
     ): PageColorizer.DisplayResult? {
         val processed = (found as? PostProcessStore.Found.Processed)?.bytes
+        // The reader asked to see the pages without the translation.
+        if (AiConfig.translationHidden) return processed?.let { PageColorizer.DisplayResult.Source(Buffer().write(it)) }
         val name = translationName(originalHash)
         var saved = TranslationStore.load(context, TranslationStore.Kind.TRANSLATED, name)
         if (saved == null) {
