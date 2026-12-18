@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.ui.reader.colorize.Acceleration
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.SliderItem
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -37,6 +38,11 @@ internal fun AccelerationSection(prefs: AiPrefs) {
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
+    Text(
+        text = stringResource(MR.strings.ai_accel_backends_desc),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
     AccelerationRow(stringResource(MR.strings.ai_colorize_runs_on), prefs.colorizeAcceleration)
     AccelerationRow(stringResource(MR.strings.ai_upscale_runs_on), prefs.upscaleAcceleration)
 
@@ -47,6 +53,27 @@ internal fun AccelerationSection(prefs: AiPrefs) {
         valueRange = 0..8,
         valueString = if (threads == 0) stringResource(MR.strings.label_auto) else "$threads",
         onChange = { prefs.aiThreads.set(it) },
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_fast_cores_only),
+        pref = prefs.aiFastCoresOnly,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_thread_spinning),
+        pref = prefs.aiThreadSpinning,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_nnapi_fp16),
+        pref = prefs.aiNnapiFp16,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_nnapi_accelerators_only),
+        pref = prefs.aiNnapiAcceleratorsOnly,
+    )
+    Text(
+        text = stringResource(MR.strings.ai_accel_reload_notice),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
 }
 
