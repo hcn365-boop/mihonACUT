@@ -1,0 +1,108 @@
+package eu.kanade.presentation.reader.settings
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
+import tachiyomi.core.common.preference.Preference
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.CheckboxItem
+import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
+
+/**
+ * How the text of a page is found and read. These settings can belong to one manga, like the other
+ * translation settings.
+ */
+@Composable
+internal fun OcrAdvancedSection(prefs: AiPrefs) {
+    val bubbleDetector by prefs.translateBubbleDetector.collectAsState()
+
+    Text(
+        text = stringResource(MR.strings.ai_ocr_advanced_title),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_ocr_contrast_filter),
+        pref = prefs.translateOcrFilter,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_ocr_paddle_sharpen),
+        pref = prefs.translatePaddleSharpen,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_ocr_paddle_limit_upscale),
+        pref = prefs.translatePaddleLimitUpscale,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_ocr_on_original),
+        pref = prefs.translateOcrOnOriginal,
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_ocr_bubble_detector),
+        pref = prefs.translateBubbleDetector,
+    )
+    if (bubbleDetector) {
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_ocr_bubble_free_text),
+            pref = prefs.translateBubbleFreeText,
+        )
+        PercentSlider(
+            label = stringResource(MR.strings.ai_ocr_bubble_covered),
+            pref = prefs.translateBubbleCovered,
+            range = 10..90,
+        )
+    }
+}
+
+/** How the reader shows a page while it is being processed. General settings, not per manga. */
+@Composable
+internal fun AiDisplaySection(prefs: AiPrefs) {
+    val showOriginal by prefs.aiShowOriginalFirst.collectAsState()
+    val delay by prefs.aiPreviewDelayMs.collectAsState()
+    val steps = (delay / DELAY_STEP_MS).coerceIn(0, DELAY_MAX_STEPS)
+
+    Text(
+        text = stringResource(MR.strings.ai_display_section_title),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_display_show_original_first),
+        pref = prefs.aiShowOriginalFirst,
+    )
+    if (showOriginal) {
+        SliderItem(
+            label = stringResource(MR.strings.ai_display_preview_delay),
+            value = steps,
+            valueRange = 0..DELAY_MAX_STEPS,
+            valueString = "${steps * DELAY_STEP_MS} ms",
+            onChange = { prefs.aiPreviewDelayMs.set(it * DELAY_STEP_MS) },
+        )
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_display_processing_indicator),
+            pref = prefs.aiProcessingIndicator,
+        )
+    }
+}
+
+@Composable
+private fun PercentSlider(label: String, pref: Preference<Int>, range: IntRange) {
+    val value by pref.collectAsState()
+    SliderItem(
+        label = label,
+        value = value,
+        valueRange = range,
+        valueString = "$value%",
+        onChange = { pref.set(it) },
+    )
+}
+
+private const val DELAY_STEP_MS = 50
+private const val DELAY_MAX_STEPS = 20
