@@ -115,13 +115,15 @@ class PageTextExtractor(
             }
             OcrMode.HYBRID -> {
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
-                if (mlBoxes.isEmpty()) return null
+                // Lettering that the small bubble detector sees and ML Kit missed (boxes without text).
+                val recoveredBoxes = recoverMissedBoxes(bitmap, mlBoxes)
+                if (mlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
                     val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
                         bitmap = bitmap,
-                        mlBoxes = mlBoxes,
+                        mlBoxes = mlBoxes + recoveredBoxes,
                     )
                     if (paddleRefinedBoxes.isEmpty()) return null
 
@@ -137,6 +139,7 @@ class PageTextExtractor(
                 }
 
                 // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
+                // The recovered boxes are added after the merge: they have no text yet, the crop reading gives it.
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -145,7 +148,7 @@ class PageTextExtractor(
                     isHybrid = isHybridMode,
                     expandBlocksEnabled = false,
                     resolveCollisionsEnabled = false,
-                )
+                ) + recoveredBoxes.map { it.toBlock() }
                 if (mergedMlBlocks.isEmpty()) return null
 
                 val activeSession = session
@@ -198,7 +201,7 @@ class PageTextExtractor(
                     }
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
-                    mergedMlBlocks
+                    mergedMlBlocks.filter { it.text.isNotBlank() }
                 } finally {
                     fallbackRecognizer?.close()
                     if (fallbackRecognizer == null) {
@@ -224,6 +227,65 @@ class PageTextExtractor(
         }
 
         return page.takeIf { it.blocks.isNotEmpty() }
+    }
+
+    /**
+     * Asks the small bubble detector for lettering and keeps what ML Kit did not already read.
+     * @return boxes with no text (empty if the detector is off, has no model file, or finds nothing new)
+     */
+    private suspend fun recoverMissedBoxes(bitmap: Bitmap, existing: List<OcrBox>): List<OcrBox> {
+        if (!USE_BUBBLE_DETECTOR) return emptyList()
+        val ctx = context ?: return emptyList()
+        val detected = try {
+            BubbleDetector.detect(ctx, bitmap)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Bubble detector failed" }
+            return emptyList()
+        }
+        if (detected.isEmpty()) return emptyList()
+
+        // The size of a character is taken from what ML Kit found on this page, so the boxes fit its scale.
+        val symWidth = existing.map { it.symWidth }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
+        val symHeight = existing.map { it.symHeight }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
+
+        val recovered = ArrayList<BubbleDetector.Box>()
+        for (box in detected) {
+            if (box.classId == BubbleDetector.CLASS_BUBBLE) continue // the bubble itself, not its text
+            if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !RECOVER_FREE_TEXT) continue
+            if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
+            if (coveredFraction(box, existing) >= BUBBLE_COVERED_FRACTION) continue
+            if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
+            recovered.add(box)
+        }
+        logcat(LogPriority.DEBUG) {
+            "[Perf] BubbleDetector: ${detected.size} boxes, ${recovered.size} not read by ML Kit"
+        }
+        return recovered.map {
+            OcrBox(
+                text = "",
+                x = it.x,
+                y = it.y,
+                width = it.width,
+                height = it.height,
+                symWidth = symWidth,
+                symHeight = symHeight,
+            )
+        }
+    }
+
+    /** The part of [box] that the boxes in [existing] cover (0..1). */
+    private fun coveredFraction(box: BubbleDetector.Box, existing: List<OcrBox>): Float {
+        val area = box.width * box.height
+        if (area <= 0f) return 1f
+        var covered = 0f
+        for (other in existing) {
+            val ix = min(box.x + box.width, other.x + other.width) - max(box.x, other.x)
+            val iy = min(box.y + box.height, other.y + other.height) - max(box.y, other.y)
+            if (ix > 0f && iy > 0f) covered += ix * iy
+        }
+        return (covered / area).coerceAtMost(1f)
     }
 
     private suspend fun extractPaddleBoxesFromMlKitCrops(
@@ -544,6 +606,18 @@ class PageTextExtractor(
          * false: it reads the page as it is.
          */
         private const val USE_OCR_FILTER = false
+
+        /**
+         * true: in hybrid mode a small detector of bubbles and lettering ([BubbleDetector]) looks for text that
+         * ML Kit missed, and the second recognizer reads it. Needs the model file; without it nothing changes.
+         */
+        private const val USE_BUBBLE_DETECTOR = true
+
+        /** Lettering the detector finds counts as already read when ML Kit's boxes cover this part of it. */
+        private const val BUBBLE_COVERED_FRACTION = 0.35f
+
+        /** Also recover lettering outside the bubbles (sound effects, captions). false: only inside bubbles. */
+        private const val RECOVER_FREE_TEXT = true
         private const val MIN_BOX_PX = 6f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
@@ -945,3 +1019,464 @@ internal object TextBlockMerger {
         )
     }
 }
+package eu.kanade.translation
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
+import eu.kanade.translation.model.PageTranslation
+import eu.kanade.translation.model.TranslationBlock
+import eu.kanade.translation.recognizer.HybridTextRecognizer
+import eu.kanade.translation.recognizer.TextRecognizerLanguage
+import java.io.Closeable
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
+
+enum class OcrMode { MLKIT, PADDLE, HYBRID }
+
+class OcrBox(
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val symWidth: Float = PageTextExtractor.DEFAULT_SYMBOL,
+    val symHeight: Float = PageTextExtractor.DEFAULT_SYMBOL,
+    val angle: Float = 0f,
+)
+
+class PageTextExtractor(
+    private val mode: OcrMode,
+    private val isRtl: Boolean,
+    private val mlKit: (suspend (InputImage) -> Text)?,
+    private val paddle: (suspend (InputImage) -> List<OcrBox>)?,
+    private val context: Context? = null,
+    private val recognizerLanguage: TextRecognizerLanguage = TextRecognizerLanguage.JAPANESE,
+    private val session: OcrSession? = null,
+) {
+
+    private val workerPermits: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+    private val grayscalePaint: Paint by lazy {
+        val grayMatrix = ColorMatrix().apply {
+            setSaturation(0f)
+        }
+        val contrast = 1.35f
+        val translate = -38f
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+        grayMatrix.postConcat(contrastMatrix)
+
+        Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+            colorFilter = ColorMatrixColorFilter(grayMatrix)
+        }
+    }
+
+    suspend fun extract(bitmap: Bitmap): PageTranslation? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+
+        val paddingFactor = AiConfig.translateCollisionPadding
+        val page = PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
+        val isHybridMode = (mode == OcrMode.HYBRID)
+
+        when (mode) {
+            OcrMode.MLKIT -> {
+                val boxes = extractMlKitBoxesWithFilter(bitmap)
+                if (boxes.isEmpty()) return null
+                page.blocks = TextBlockMerger.merge(
+                    blocks = boxes.map { it.toBlock() },
+                    imgWidth = bitmap.width.toFloat(),
+                    imgHeight = bitmap.height.toFloat(),
+                    collisionPaddingFactor = paddingFactor,
+                    isHybrid = false,
+                    resolveCollisionsEnabled = true,
+                )
+            }
+            OcrMode.PADDLE -> {
+                val image = InputImage.fromBitmap(bitmap, 0)
+                val boxes = paddleBoxes(image)
+                if (boxes.isEmpty()) return null
+                page.blocks = TextBlockMerger.merge(
+                    blocks = boxes.map { it.toBlock() },
+                    imgWidth = bitmap.width.toFloat(),
+                    imgHeight = bitmap.height.toFloat(),
+                    collisionPaddingFactor = paddingFactor,
+                    isHybrid = false,
+                    resolveCollisionsEnabled = true,
+                )
+            }
+            OcrMode.HYBRID -> {
+                val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
+                // Lettering that the small bubble detector sees and ML Kit missed (boxes without text).
+                val recoveredBoxes = recoverMissedBoxes(bitmap, mlBoxes)
+                if (mlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
+
+                val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
+                if (usePaddleBox) {
+                    val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
+                        bitmap = bitmap,
+                        mlBoxes = mlBoxes + recoveredBoxes,
+                    )
+                    if (paddleRefinedBoxes.isEmpty()) return null
+
+                    page.blocks = TextBlockMerger.merge(
+                        blocks = paddleRefinedBoxes.map { it.toBlock() },
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                        isHybrid = true,
+                        resolveCollisionsEnabled = true,
+                    )
+                    return page.takeIf { it.blocks.isNotEmpty() }
+                }
+
+                // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
+                // The recovered boxes are added after the merge: they have no text yet, the crop reading gives it.
+                val mergedMlBlocks = TextBlockMerger.merge(
+                    blocks = mlBoxes.map { it.toBlock() },
+                    imgWidth = bitmap.width.toFloat(),
+                    imgHeight = bitmap.height.toFloat(),
+                    collisionPaddingFactor = paddingFactor,
+                    isHybrid = isHybridMode,
+                    expandBlocksEnabled = false,
+                    resolveCollisionsEnabled = false,
+                ) + recoveredBoxes.map { it.toBlock() }
+                if (mergedMlBlocks.isEmpty()) return null
+
+                val activeSession = session
+                val ctx = context
+                var ownedCloseable: Closeable? = null
+                var fallbackRecognizer: HybridTextRecognizer? = null
+
+                val recognizedBlocks = try {
+                    val directRecognize: suspend (Bitmap) -> String = when {
+                        activeSession != null -> { cropBmp: Bitmap ->
+                            activeSession.recognizeHybridCropDirect(cropBmp)
+                        }
+                        ctx != null -> {
+                            val recognizer = HybridTextRecognizer(ctx, recognizerLanguage)
+                            fallbackRecognizer = recognizer
+                            ownedCloseable = recognizer
+                            { cropBmp: Bitmap -> recognizer.recognizeDirect(cropBmp) }
+                        }
+                        else -> { cropBmp: Bitmap ->
+                            paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
+                        }
+                    }
+
+                    val semaphore = Semaphore(permits = workerPermits)
+                    coroutineScope {
+                        mergedMlBlocks.mapIndexed { idx, block ->
+                            async(Dispatchers.Default) {
+                                semaphore.withPermit {
+                                    val overlappingBlocks = mergedMlBlocks.filterIndexed { otherIdx, other ->
+                                        otherIdx != idx && blocksOverlap(block, other)
+                                    }
+                                    val recognizedText = recognizeBlockCropWithOverlapReOcr(
+                                        bitmap = bitmap,
+                                        block = block,
+                                        overlappingBlocks = overlappingBlocks,
+                                        recognizeCropBitmap = directRecognize,
+                                    )
+                                    if (recognizedText.isNotBlank()) {
+                                        idx to block.copy(text = recognizedText.trim())
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                            .filterNotNull()
+                            .sortedBy { it.first }
+                            .map { it.second }
+                            .toMutableList()
+                    }
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
+                    mergedMlBlocks.filter { it.text.isNotBlank() }
+                } finally {
+                    fallbackRecognizer?.close()
+                    if (fallbackRecognizer == null) {
+                        ownedCloseable?.close()
+                    }
+                }
+
+                if (recognizedBlocks.isNotEmpty()) {
+                    val expandedBlocks = TextBlockMerger.expandBlocks(
+                        blocks = recognizedBlocks,
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                    )
+                    TextBlockMerger.resolveCollisions(
+                        blocks = expandedBlocks,
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                    )
+                    page.blocks = expandedBlocks
+                }
+            }
+        }
+
+        return page.takeIf { it.blocks.isNotEmpty() }
+    }
+
+    /**
+     * Asks the small bubble detector for lettering and keeps what ML Kit did not already read.
+     * @return boxes with no text (empty if the detector is off, has no model file, or finds nothing new)
+     */
+    private suspend fun recoverMissedBoxes(bitmap: Bitmap, existing: List<OcrBox>): List<OcrBox> {
+        if (!USE_BUBBLE_DETECTOR) return emptyList()
+        val ctx = context ?: return emptyList()
+        val detected = try {
+            BubbleDetector.detect(ctx, bitmap)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Bubble detector failed" }
+            return emptyList()
+        }
+        if (detected.isEmpty()) return emptyList()
+
+        // The size of a character is taken from what ML Kit found on this page, so the boxes fit its scale.
+        val symWidth = existing.map { it.symWidth }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
+        val symHeight = existing.map { it.symHeight }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
+
+        val recovered = ArrayList<BubbleDetector.Box>()
+        for (box in detected) {
+            if (box.classId == BubbleDetector.CLASS_BUBBLE) continue // the bubble itself, not its text
+            if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !RECOVER_FREE_TEXT) continue
+            if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
+            if (coveredFraction(box, existing) >= BUBBLE_COVERED_FRACTION) continue
+            if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
+            recovered.add(box)
+        }
+        logcat(LogPriority.DEBUG) {
+            "[Perf] BubbleDetector: ${detected.size} boxes, ${recovered.size} not read by ML Kit"
+        }
+        return recovered.map {
+            OcrBox(
+                text = "",
+                x = it.x,
+                y = it.y,
+                width = it.width,
+                height = it.height,
+                symWidth = symWidth,
+                symHeight = symHeight,
+            )
+        }
+    }
+
+    /** The part of [box] that the boxes in [existing] cover (0..1). */
+    private fun coveredFraction(box: BubbleDetector.Box, existing: List<OcrBox>): Float {
+        val area = box.width * box.height
+        if (area <= 0f) return 1f
+        var covered = 0f
+        for (other in existing) {
+            val ix = min(box.x + box.width, other.x + other.width) - max(box.x, other.x)
+            val iy = min(box.y + box.height, other.y + other.height) - max(box.y, other.y)
+            if (ix > 0f && iy > 0f) covered += ix * iy
+        }
+        return (covered / area).coerceAtMost(1f)
+    }
+
+    private suspend fun extractPaddleBoxesFromMlKitCrops(
+        bitmap: Bitmap,
+        mlBoxes: List<OcrBox>,
+    ): List<OcrBox> {
+        val semaphore = Semaphore(permits = workerPermits)
+        return coroutineScope {
+            mlBoxes.mapIndexed { idx, mlBox ->
+                async(Dispatchers.Default) {
+                    semaphore.withPermit {
+                        val startX = max(0, mlBox.x.roundToInt())
+                        val startY = max(0, mlBox.y.roundToInt())
+                        val endX = min(bitmap.width, (mlBox.x + mlBox.width).roundToInt())
+                        val endY = min(bitmap.height, (mlBox.y + mlBox.height).roundToInt())
+
+                        val cropW = endX - startX
+                        val cropH = endY - startY
+                        if (cropW < 4 || cropH < 4) return@withPermit null
+
+                        var cropped: Bitmap? = null
+                        try {
+                            cropped = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
+                            val localBoxes = paddleBoxes(InputImage.fromBitmap(cropped, 0))
+                            idx to localBoxes.map { box ->
+                                box.copy(
+                                    x = startX + box.x,
+                                    y = startY + box.y,
+                                    angle = mlBox.angle,
+                                )
+                            }
+                        } catch (e: Exception) {
+                            logcat(LogPriority.ERROR, e) { "Hybrid Paddle box refinement failed" }
+                            null
+                        } finally {
+                            if (cropped != null && cropped !== bitmap && !cropped.isRecycled) {
+                                cropped.recycle()
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+                .filterNotNull()
+                .sortedBy { it.first }
+                .flatMap { it.second }
+        }
+    }
+
+    private suspend fun extractMlKitBoxesWithFilter(original: Bitmap): List<OcrBox> {
+        val isLongImage = original.width > 0 &&
+            (original.height.toFloat() / original.width.toFloat()) > LONG_IMAGE_ASPECT_RATIO
+
+        if (!isLongImage) {
+            return runMlKitOnBitmap(original, offsetY = 0f, isLongPage = false)
+        }
+
+        val ranges = buildVerticalTileRanges(original.height, TILE_HEIGHT, TILE_OVERLAP)
+        val allBoxes = mutableListOf<OcrBox>()
+
+        for (range in ranges) {
+            val top = range.first
+            val bottom = range.last
+            val tileH = bottom - top
+            if (tileH < MIN_BOX_PX.toInt()) continue
+
+            var tileBitmap: Bitmap? = null
+            try {
+                tileBitmap = Bitmap.createBitmap(original, 0, top, original.width, tileH)
+                val tileBoxes = runMlKitOnBitmap(
+                    sourceBitmap = tileBitmap,
+                    offsetY = top.toFloat(),
+                    isLongPage = true,
+                )
+                allBoxes.addAll(tileBoxes)
+            } finally {
+                if (tileBitmap != null && tileBitmap !== original && !tileBitmap.isRecycled) {
+                    tileBitmap.recycle()
+                }
+            }
+        }
+
+        return deduplicateTileBoxes(allBoxes)
+    }
+
+    private suspend fun runMlKitOnBitmap(
+        sourceBitmap: Bitmap,
+        offsetY: Float,
+        isLongPage: Boolean = false,
+    ): List<OcrBox> {
+        // Without the filter the page goes to ML Kit as it is (and no copy of the page is made).
+        val filteredBitmap = if (USE_OCR_FILTER) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
+        return try {
+            val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
+            mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
+                if (offsetY != 0f) box.copy(y = box.y + offsetY) else box
+            }
+        } finally {
+            if (filteredBitmap !== sourceBitmap && !filteredBitmap.isRecycled) {
+                filteredBitmap.recycle()
+            }
+        }
+    }
+
+    private fun buildVerticalTileRanges(totalHeight: Int, tileHeight: Int, overlap: Int): List<IntRange> {
+        if (totalHeight <= tileHeight) return listOf(0 until totalHeight)
+        val safeOverlap = overlap.coerceIn(0, (tileHeight * 0.4f).toInt())
+        val step = max(1, tileHeight - safeOverlap)
+        val ranges = mutableListOf<IntRange>()
+        var start = 0
+        while (start < totalHeight) {
+            val end = min(totalHeight, start + tileHeight)
+            ranges.add(start until end)
+            if (end >= totalHeight) break
+            start += step
+        }
+        return ranges
+    }
+
+    private fun deduplicateTileBoxes(boxes: List<OcrBox>): List<OcrBox> {
+        if (boxes.size <= 1) return boxes
+        val sorted = boxes.sortedByDescending { it.width * it.height }
+        val kept = mutableListOf<OcrBox>()
+
+        for (candidate in sorted) {
+            val isDuplicate = kept.any { existing ->
+                val interLeft = max(existing.x, candidate.x)
+                val interTop = max(existing.y, candidate.y)
+                val interRight = min(existing.x + existing.width, candidate.x + candidate.width)
+                val interBottom = min(existing.y + existing.height, candidate.y + candidate.height)
+                val interW = max(0f, interRight - interLeft)
+                val interH = max(0f, interBottom - interTop)
+                val interArea = interW * interH
+                if (interArea <= 0f) return@any false
+
+                val candArea = max(1f, candidate.width * candidate.height)
+                val existingArea = max(1f, existing.width * existing.height)
+                val minArea = min(candArea, existingArea)
+                val unionArea = max(1f, candArea + existingArea - interArea)
+                val iou = interArea / unionArea
+                val overlapOfSmaller = interArea / minArea
+
+                iou >= 0.45f || overlapOfSmaller >= 0.75f
+            }
+            if (!isDuplicate) {
+                kept.add(candidate)
+            }
+        }
+        return kept
+    }
+
+    private fun blocksOverlap(a: TranslationBlock, b: TranslationBlock): Boolean {
+        return a.x < b.x + b.width &&
+            a.x + a.width > b.x &&
+            a.y < b.y + b.height &&
+            a.y + a.height > b.y
+    }
+
+    private suspend fun recognizeBlockCropWithOverlapReOcr(
+        bitmap: Bitmap,
+        block: TranslationBlock,
+        overlappingBlocks: List<TranslationBlock>,
+        recognizeCropBitmap: suspend (Bitmap) -> String,
+    ): String {
+        val primaryText = recognizeBlockCrop(bitmap, block, recognizeCropBitmap)
+        if (overlappingBlocks.isEmpty() || overlappingBlocks.size > MAX_OVERLAP_REOCR_BLOCKS) {
+            return primaryText
+        }
+
+        val overlapParts = mutableListOf<String>()
+        for (other in overlappingBlocks) {
+            val interLeft = max(block.x, other.x)
+            val interTop = max(block.y, other.y)
+            val interRight = min(block.x + block.width, 
