@@ -1203,6 +1203,7 @@
     <string name="ai_translate_delete_confirm_title">%1$s?</string>
     <string name="ai_translate_deleted_count">Deleted %1$d saved texts</string>
     <string name="ai_translate_deleted_done">Deleted</string>
+    <string name="ai_translate_show_original">Show the original text (the translation stays on and saved, and comes back when this is off)</string>
 
     <!-- AI Acceleration & Runtime -->
     <string name="ai_accel_backends_desc">CPU: the default kernels. XNNPACK: faster CPU kernels for float32 models (falls back to CPU). NNAPI: the phone\'s NPU or GPU, chosen by its driver, which Android does not let us name. AUTO: tries NNAPI, then XNNPACK, then CPU, and keeps the first one that starts.</string>
