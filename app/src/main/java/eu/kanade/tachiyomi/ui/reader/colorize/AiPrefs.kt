@@ -66,6 +66,13 @@ class AiPrefs(
     val translateSkipSameLanguage: Preference<Boolean> = own(base.translateSkipSameLanguage)
     val translateLatinKeepWords: Preference<String> = own(base.translateLatinKeepWords)
     val translateLatinKeepCommon: Preference<Boolean> = own(base.translateLatinKeepCommon)
+    val translateOcrFilter: Preference<Boolean> = own(base.translateOcrFilter)
+    val translatePaddleSharpen: Preference<Boolean> = own(base.translatePaddleSharpen)
+    val translatePaddleLimitUpscale: Preference<Boolean> = own(base.translatePaddleLimitUpscale)
+    val translateOcrOnOriginal: Preference<Boolean> = own(base.translateOcrOnOriginal)
+    val translateBubbleDetector: Preference<Boolean> = own(base.translateBubbleDetector)
+    val translateBubbleFreeText: Preference<Boolean> = own(base.translateBubbleFreeText)
+    val translateBubbleCovered: Preference<Int> = own(base.translateBubbleCovered)
 
     fun forceTranslate(mangaId: Long): Preference<Boolean> = base.mangaForceTranslate(mangaId)
 
@@ -78,6 +85,13 @@ class AiPrefs(
     val colorizeAcceleration: Preference<String> = base.colorizeAcceleration
     val upscaleAcceleration: Preference<String> = base.upscaleAcceleration
     val aiThreads: Preference<Int> = base.aiThreads
+    val aiFastCoresOnly: Preference<Boolean> = base.aiFastCoresOnly
+    val aiThreadSpinning: Preference<Boolean> = base.aiThreadSpinning
+    val aiNnapiFp16: Preference<Boolean> = base.aiNnapiFp16
+    val aiNnapiAcceleratorsOnly: Preference<Boolean> = base.aiNnapiAcceleratorsOnly
+    val aiShowOriginalFirst: Preference<Boolean> = base.aiShowOriginalFirst
+    val aiPreviewDelayMs: Preference<Int> = base.aiPreviewDelayMs
+    val aiProcessingIndicator: Preference<Boolean> = base.aiProcessingIndicator
     val aiMemoryBudgetMb: Preference<Int> = base.aiMemoryBudgetMb
     val aiCacheSizeMb: Preference<Int> = base.aiCacheSizeMb
     val pagePreloadCount: Preference<Int> = base.pagePreloadCount
@@ -101,6 +115,8 @@ class AiPrefs(
         translatePagesPerRequest, translateMaxChars, translateMaxWaitSeconds, translateCollisionPadding,
         translateFilterWordsEnabled, translateFilterWords, translateLatinFilterEnabled,
         translateLatinMinLetters, translateSkipSameLanguage, translateLatinKeepWords, translateLatinKeepCommon,
+        translateOcrFilter, translatePaddleSharpen, translatePaddleLimitUpscale, translateOcrOnOriginal,
+        translateBubbleDetector, translateBubbleFreeText, translateBubbleCovered,
     )
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
@@ -115,7 +131,8 @@ class AiPrefs(
     /** Settings of the phone and of the queues: a change does not reload pages. */
     val runtimePrefs: List<Preference<*>> = listOf(
         aiMemoryBudgetMb, aiCacheSizeMb, pagePreloadCount, colorizePreloadCount, upscalePreloadCount,
-        colorizeAcceleration, upscaleAcceleration, aiThreads,
+        colorizeAcceleration, upscaleAcceleration, aiThreads, aiFastCoresOnly, aiThreadSpinning,
+        aiNnapiFp16, aiNnapiAcceleratorsOnly, aiShowOriginalFirst, aiPreviewDelayMs, aiProcessingIndicator,
     )
 
     /** Puts the settings of this scope back to their defaults. Keys, server addresses and model links are kept. */
@@ -171,6 +188,20 @@ class AiPrefs(
         reset(translateSkipSameLanguage)
         reset(translateLatinKeepWords)
         reset(translateLatinKeepCommon)
+        reset(translateOcrFilter)
+        reset(translatePaddleSharpen)
+        reset(translatePaddleLimitUpscale)
+        reset(translateOcrOnOriginal)
+        reset(translateBubbleDetector)
+        reset(translateBubbleFreeText)
+        reset(translateBubbleCovered)
+        reset(aiFastCoresOnly)
+        reset(aiThreadSpinning)
+        reset(aiNnapiFp16)
+        reset(aiNnapiAcceleratorsOnly)
+        reset(aiShowOriginalFirst)
+        reset(aiPreviewDelayMs)
+        reset(aiProcessingIndicator)
     }
 
     /**
@@ -236,5 +267,13 @@ class AiPrefs(
         copy(base.translateSkipSameLanguage)
         copy(base.translateLatinKeepWords)
         copy(base.translateLatinKeepCommon)
+        copy(base.translateOcrFilter)
+        copy(base.translatePaddleSharpen)
+        copy(base.translatePaddleLimitUpscale)
+        copy(base.translateOcrOnOriginal)
+        copy(base.translateBubbleDetector)
+        copy(base.translateBubbleFreeText)
+        copy(base.translateBubbleCovered)
     }
 }
+6
