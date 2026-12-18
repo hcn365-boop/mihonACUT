@@ -314,6 +314,10 @@ class ReaderPreferences(
     // Percent of a detected lettering that ML Kit's boxes must cover for it to count as already read
     val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 35)
 
+    // Hide the translation to see the pages as they are, without turning the translation off (general setting)
+    val translateShowOriginal: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_show_original", false)
+
     // Hardware and display (always the general settings)
     val aiFastCoresOnly: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_fast_cores_only", true)
 
