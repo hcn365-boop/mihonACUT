@@ -51,6 +51,13 @@ internal fun ColumnScope.UpscalePage(viewModel: ReaderSettingsViewModel) {
 @Composable
 internal fun ColumnScope.TranslatePage(viewModel: ReaderSettingsViewModel) {
     val prefs = MangaScope(viewModel.preferences)
+    val translateOn by prefs.translateEnabled.collectAsState()
+    if (translateOn) {
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_translate_show_original),
+            pref = prefs.translateShowOriginal,
+        )
+    }
     TranslationSection(prefs, inReader = true)
     OcrAdvancedSection(prefs)
 }
@@ -121,12 +128,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     if (enabled) {
         IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
-        SteppedIntSlider(
-            label = stringResource(MR.strings.ai_colorize_sharpness_boost),
-            pref = prefs.colorizeHueShift,
-            step = 20,
-            range = 0..18,
-        ) { "$it" }
+        SteppedIntSlider(stringResource(MR.strings.ai_colorize_sharpness_boost), prefs.colorizeHueShift, step = 20, range = 0..18) { "$it" }
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
         CheckboxItem(
             label = stringResource(MR.strings.ai_colorize_saturation_enabled),
