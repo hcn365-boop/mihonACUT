@@ -192,6 +192,16 @@ enum class TextTranslatorLanguage(val code: String, val label: String) {
     ZULU("zu", "Zulu"),
     ;
 
+    /**
+     * The language is written without spaces between words (Chinese, Japanese, Korean, Thai, Lao, Khmer,
+     * Burmese): a line may break between any two characters, so "the longest word" has no meaning there.
+     */
+    val writtenWithoutSpaces: Boolean
+        get() = when (this) {
+            JAPANESE, KOREAN, CHINESESIM, CHINESETRAD, THAI, LAO, CENTRAL_KHMER, BURMESE -> true
+            else -> false
+        }
+
     companion object {
 
         fun mlkitSupportedLanguages(): List<TextTranslatorLanguage> {
