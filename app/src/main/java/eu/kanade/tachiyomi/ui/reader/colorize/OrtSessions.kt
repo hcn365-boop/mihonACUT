@@ -2,27 +2,30 @@ package eu.kanade.tachiyomi.ui.reader.colorize
 
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.providers.NNAPIFlags
 import android.os.SystemClock
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import java.io.File
+import java.util.EnumSet
 
 /**
- * Where an ONNX model runs.
+ * Where an ONNX model runs. Every choice ends on the plain CPU if what it asks for is not available.
  *
  * - [CPU]: ONNX Runtime's default CPU kernels.
  * - [XNNPACK]: the same CPU, but the convolution layers run in XNNPACK, a library tuned for phone processors.
  *   Often faster than [CPU] on models made of convolutions (the colorizer and the upscalers) when they are
- *   float32; the layers it cannot run stay on the default kernels. Falls back to [CPU] if this build of
- *   ONNX Runtime does not include it.
- * - [NNAPI]: lets Android hand the work to the phone's GPU, NPU or DSP when the maker provided a driver for it;
- *   operations it cannot run still fall back to the CPU. NNAPI is deprecated since Android 15 and on many recent
- *   phones it is not faster than [CPU].
+ *   float32; the layers it cannot run stay on the default kernels.
+ * - [NNAPI]: lets Android hand the work to the phone's NPU, GPU or DSP when the maker provided a driver for it
+ *   (the driver chooses which one; ONNX Runtime cannot name it). Operations it cannot run still run on the CPU.
+ *   NNAPI is deprecated since Android 15 and on many recent phones it is not faster than [CPU].
+ * - [AUTO]: tries [NNAPI], then [XNNPACK], then [CPU], and keeps the first that can be started.
  */
 enum class Acceleration {
     CPU,
     XNNPACK,
     NNAPI,
+    AUTO,
     ;
 
     companion object {
@@ -34,21 +37,18 @@ enum class Acceleration {
 
 internal object OrtSessions {
 
-    /**
-     * true: when the number of threads is left at 0 ("automatic"), only the fast cores of the phone are used.
-     * ONNX Runtime would use all of them, and the slow cores then make every step wait for them.
-     * false: leave it to ONNX Runtime.
-     */
-    private const val AUTOMATIC_THREADS_USE_FAST_CORES = true
-
-    /**
-     * true: the threads of ONNX Runtime sleep between two steps instead of waiting actively. A little slower per
-     * step, but the processor heats up less (a hot phone slows itself down).
-     */
-    private const val DISABLE_THREAD_SPINNING = false
-
     /** A core counts as fast when its top frequency is at least this part of the fastest core's. */
     private const val FAST_CORE_FREQUENCY_RATIO = 0.75
+
+    /**
+     * Part of the key of a model engine: when a setting that changes how sessions are made changes,
+     * the engine is made again instead of being reused.
+     */
+    fun optionsSignature(): String =
+        "fc${flag(AiConfig.aiFastCoresOnly)}_sp${flag(AiConfig.aiThreadSpinning)}" +
+            "_fp${flag(AiConfig.aiNnapiFp16)}_ao${flag(AiConfig.aiNnapiAcceleratorsOnly)}"
+
+    private fun flag(value: Boolean) = if (value) 1 else 0
 
     /**
      * @param threads CPU threads for the parts that run on the CPU; 0 means automatic
@@ -75,22 +75,16 @@ internal object OrtSessions {
         val startMs = SystemClock.elapsedRealtime()
         val resolved = resolveThreads(threads)
 
-        when (acceleration) {
-            Acceleration.NNAPI -> try {
-                val session = create(options(resolved).apply { addNnapi() })
-                logCreated("NNAPI", model, resolved, startMs)
+        // The first that starts wins; the plain CPU session below is the last resort.
+        for (step in chainOf(acceleration)) {
+            if (step == Acceleration.CPU) break
+            try {
+                val session = create(optionsFor(step, resolved))
+                logCreated(step.name, model, resolved, startMs)
                 return session
             } catch (e: Throwable) {
-                logcat(LogPriority.WARN, e)
+                logcat(LogPriority.WARN, e) { "[Perf] $step is not available for $model, trying the next one" }
             }
-            Acceleration.XNNPACK -> try {
-                val session = create(xnnpackOptions(resolved))
-                logCreated("XNNPACK", model, resolved, startMs)
-                return session
-            } catch (e: Throwable) {
-                logcat(LogPriority.WARN, e)
-            }
-            Acceleration.CPU -> Unit
         }
 
         val session = create(options(resolved))
@@ -99,12 +93,37 @@ internal object OrtSessions {
         return session
     }
 
+    private fun chainOf(acceleration: Acceleration): List<Acceleration> = when (acceleration) {
+        Acceleration.CPU -> listOf(Acceleration.CPU)
+        Acceleration.XNNPACK -> listOf(Acceleration.XNNPACK, Acceleration.CPU)
+        Acceleration.NNAPI -> listOf(Acceleration.NNAPI, Acceleration.CPU)
+        Acceleration.AUTO -> listOf(Acceleration.NNAPI, Acceleration.XNNPACK, Acceleration.CPU)
+    }
+
+    private fun optionsFor(step: Acceleration, threads: Int): OrtSession.SessionOptions = when (step) {
+        Acceleration.NNAPI -> options(threads).apply { addNnapi(nnapiFlags()) }
+        Acceleration.XNNPACK -> xnnpackOptions(threads)
+        else -> options(threads)
+    }
+
+    /**
+     * USE_FP16: the accelerator may compute in half precision (faster, the colors can change a little).
+     * CPU_DISABLED: NNAPI does not use its own processor emulation; only real accelerators.
+     */
+    private fun nnapiFlags(): EnumSet<NNAPIFlags> {
+        val flags = EnumSet.noneOf(NNAPIFlags::class.java)
+        if (AiConfig.aiNnapiFp16) flags.add(NNAPIFlags.USE_FP16)
+        if (AiConfig.aiNnapiAcceleratorsOnly) flags.add(NNAPIFlags.CPU_DISABLED)
+        return flags
+    }
+
     /** The options of a plain CPU session. */
     fun cpuOptions(threads: Int): OrtSession.SessionOptions = options(resolveThreads(threads))
 
     private fun options(threads: Int) = OrtSession.SessionOptions().apply {
         if (threads > 0) setIntraOpNumThreads(threads)
-        if (DISABLE_THREAD_SPINNING) {
+        // Threads that sleep between two steps: a little slower, but the processor heats up less.
+        if (!AiConfig.aiThreadSpinning) {
             runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
         }
     }
@@ -112,12 +131,12 @@ internal object OrtSessions {
     /**
      * XNNPACK has its own thread pool, so the one of ONNX Runtime is reduced to a single thread: two pools of
      * full size would compete for the same cores. The call goes through reflection because not every version of
-     * the ONNX Runtime library has it; when it is missing this throws and the caller falls back to the CPU.
+     * the ONNX Runtime library has it; when it is missing this throws and the caller tries the next choice.
      */
     private fun xnnpackOptions(threads: Int): OrtSession.SessionOptions {
         val options = OrtSession.SessionOptions()
         options.setIntraOpNumThreads(1)
-        if (DISABLE_THREAD_SPINNING) {
+        if (!AiConfig.aiThreadSpinning) {
             runCatching { options.addConfigEntry("session.intra_op.allow_spinning", "0") }
         }
         val method = options.javaClass.methods.firstOrNull { it.name == "addXnnpack" && it.parameterTypes.size == 1 }
@@ -129,7 +148,7 @@ internal object OrtSessions {
 
     private fun resolveThreads(threads: Int): Int = when {
         threads > 0 -> threads
-        AUTOMATIC_THREADS_USE_FAST_CORES -> fastCoreCount()
+        AiConfig.aiFastCoresOnly -> fastCoreCount()
         else -> 0
     }
 
