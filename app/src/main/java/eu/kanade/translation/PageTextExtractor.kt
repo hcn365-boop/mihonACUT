@@ -234,7 +234,8 @@ class PageTextExtractor(
      * @return boxes with no text (empty if the detector is off, has no model file, or finds nothing new)
      */
     private suspend fun recoverMissedBoxes(bitmap: Bitmap, existing: List<OcrBox>): List<OcrBox> {
-        if (!USE_BUBBLE_DETECTOR) return emptyList()
+        val config = AiConfig.translation ?: return emptyList()
+        if (!config.bubbleDetector) return emptyList()
         val ctx = context ?: return emptyList()
         val detected = try {
             BubbleDetector.detect(ctx, bitmap)
@@ -247,15 +248,15 @@ class PageTextExtractor(
         if (detected.isEmpty()) return emptyList()
 
         // The size of a character is taken from what ML Kit found on this page, so the boxes fit its scale.
-        val symWidth = existing.map { it.symWidth }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
-        val symHeight = existing.map { it.symHeight }.sorted().let { if (it.isEmpty()) DEFAULT_SYMBOL else it[it.size / 2] }
+        val symWidth = medianOrDefault(existing.map { it.symWidth })
+        val symHeight = medianOrDefault(existing.map { it.symHeight })
 
         val recovered = ArrayList<BubbleDetector.Box>()
         for (box in detected) {
             if (box.classId == BubbleDetector.CLASS_BUBBLE) continue // the bubble itself, not its text
-            if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !RECOVER_FREE_TEXT) continue
+            if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !config.bubbleFreeText) continue
             if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
-            if (coveredFraction(box, existing) >= BUBBLE_COVERED_FRACTION) continue
+            if (coveredFraction(box, existing) >= config.bubbleCoveredFraction) continue
             if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
             recovered.add(box)
         }
@@ -274,6 +275,9 @@ class PageTextExtractor(
             )
         }
     }
+
+    private fun medianOrDefault(values: List<Float>): Float =
+        if (values.isEmpty()) DEFAULT_SYMBOL else values.sorted()[values.size / 2]
 
     /** The part of [box] that the boxes in [existing] cover (0..1). */
     private fun coveredFraction(box: BubbleDetector.Box, existing: List<OcrBox>): Float {
@@ -375,8 +379,9 @@ class PageTextExtractor(
         offsetY: Float,
         isLongPage: Boolean = false,
     ): List<OcrBox> {
-        // Without the filter the page goes to ML Kit as it is (and no copy of the page is made).
-        val filteredBitmap = if (USE_OCR_FILTER) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
+        // Without the filter (a setting) the page goes to ML Kit as it is, and no copy of the page is made.
+        val useFilter = AiConfig.translation?.ocrFilter == true
+        val filteredBitmap = if (useFilter) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
         return try {
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
             mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
@@ -601,23 +606,6 @@ class PageTextExtractor(
     companion object {
         const val DEFAULT_SYMBOL = 15f
 
-        /**
-         * true: ML Kit reads a grayscale copy of the page with more contrast (x1.35, -38).
-         * false: it reads the page as it is.
-         */
-        private const val USE_OCR_FILTER = false
-
-        /**
-         * true: in hybrid mode a small detector of bubbles and lettering ([BubbleDetector]) looks for text that
-         * ML Kit missed, and the second recognizer reads it. Needs the model file; without it nothing changes.
-         */
-        private const val USE_BUBBLE_DETECTOR = true
-
-        /** Lettering the detector finds counts as already read when ML Kit's boxes cover this part of it. */
-        private const val BUBBLE_COVERED_FRACTION = 0.35f
-
-        /** Also recover lettering outside the bubbles (sound effects, captions). false: only inside bubbles. */
-        private const val RECOVER_FREE_TEXT = true
         private const val MIN_BOX_PX = 6f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
