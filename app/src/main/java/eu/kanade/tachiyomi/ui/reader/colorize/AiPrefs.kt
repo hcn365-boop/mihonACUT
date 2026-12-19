@@ -73,6 +73,9 @@ class AiPrefs(
     val translateBubbleDetector: Preference<Boolean> = own(base.translateBubbleDetector)
     val translateBubbleFreeText: Preference<Boolean> = own(base.translateBubbleFreeText)
     val translateBubbleCovered: Preference<Int> = own(base.translateBubbleCovered)
+    val translateWordFit: Preference<Boolean> = own(base.translateWordFit)
+    val translateWordFitMinSize: Preference<Int> = own(base.translateWordFitMinSize)
+    val translateWordFitMaxExpand: Preference<Int> = own(base.translateWordFitMaxExpand)
 
     fun forceTranslate(mangaId: Long): Preference<Boolean> = base.mangaForceTranslate(mangaId)
 
@@ -118,6 +121,7 @@ class AiPrefs(
         translateLatinMinLetters, translateSkipSameLanguage, translateLatinKeepWords, translateLatinKeepCommon,
         translateOcrFilter, translatePaddleSharpen, translatePaddleLimitUpscale, translateOcrOnOriginal,
         translateBubbleDetector, translateBubbleFreeText, translateBubbleCovered,
+        translateWordFit, translateWordFitMinSize, translateWordFitMaxExpand,
     )
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
@@ -197,6 +201,9 @@ class AiPrefs(
         reset(translateBubbleDetector)
         reset(translateBubbleFreeText)
         reset(translateBubbleCovered)
+        reset(translateWordFit)
+        reset(translateWordFitMinSize)
+        reset(translateWordFitMaxExpand)
         reset(translateShowOriginal)
         reset(aiFastCoresOnly)
         reset(aiThreadSpinning)
@@ -277,5 +284,8 @@ class AiPrefs(
         copy(base.translateBubbleDetector)
         copy(base.translateBubbleFreeText)
         copy(base.translateBubbleCovered)
+        copy(base.translateWordFit)
+        copy(base.translateWordFitMinSize)
+        copy(base.translateWordFitMaxExpand)
     }
 }
