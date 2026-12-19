@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import eu.kanade.translation.PageTranslationRenderer
 import eu.kanade.translation.TranslationFont
 import eu.kanade.translation.TranslationStore
+import eu.kanade.translation.WordFitOptions
 import eu.kanade.translation.model.PageTranslation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,7 @@ object PostRead {
             append('_').append(translation.blocks.joinToString("|") { it.translation }.hashCode())
             append('_').append(font.name)
             append('_').append((AiConfig.translateCollisionPadding * 100).toInt())
+            append('_').append(wordFitOptions().signature)
         }
         readCached(context, key)?.let { return PageColorizer.DisplayResult.Source(Buffer().write(it)) }
 
@@ -125,6 +127,9 @@ object PostRead {
 
     private class Rendered(val bitmap: Bitmap, val hasAlpha: Boolean)
 
+    /** How words are kept whole in the text: the settings of the reader, or the usual ones when there are none. */
+    private fun wordFitOptions(): WordFitOptions = AiConfig.translation?.wordFitOptions() ?: WordFitOptions()
+
     /** Decodes the page and draws the translation on it. The caller owns the bitmap that is returned. */
     private fun renderOn(context: Context, bytes: ByteArray, page: PageTranslation): Rendered? {
         // Decoded as mutable so the renderer can draw on it directly instead of copying the whole page.
@@ -133,7 +138,13 @@ object PostRead {
         return try {
             val font = AiConfig.translation?.font ?: TranslationFont.SYSTEM
             val hasAlpha = bitmap.hasAlpha()
-            val result = PageTranslationRenderer.render(bitmap, page, font.typeface(context), inPlace = true)
+            val result = PageTranslationRenderer.render(
+                bitmap,
+                page,
+                font.typeface(context),
+                inPlace = true,
+                wordFit = wordFitOptions(),
+            )
             if (result !== bitmap && !bitmap.isRecycled) bitmap.recycle()
             Rendered(result, hasAlpha)
         } catch (e: Throwable) {
