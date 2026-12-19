@@ -233,7 +233,13 @@ object BubbleDetector {
         }
         try {
             val newEnv = OrtEnvironment.getEnvironment()
-            val newSession = OrtSessions.createFromBytes(newEnv, bytes, MODEL_NAME, Acceleration.CPU, AiConfig.aiThreads)
+            val newSession = OrtSessions.createFromBytes(
+                newEnv,
+                bytes,
+                MODEL_NAME,
+                Acceleration.CPU,
+                AiConfig.aiThreads,
+            )
             environment = newEnv
             session = newSession
             inputName = newSession.inputNames.firstOrNull() ?: "images"
