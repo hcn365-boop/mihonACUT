@@ -13,6 +13,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import com.google.mlkit.vision.common.InputImage
 import eu.kanade.translation.PaddleSupport
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
@@ -167,8 +168,10 @@ class PaddleTextRecognizer(
                 else -> 960f
             }
 
-            // MAX_DET_UPSCALE limits how much a small image is blown up for the detection (no limit by default).
-            val scale = min(min(limit / bitmap.width, limit / bitmap.height), MAX_DET_UPSCALE)
+            // With the setting on, a small image is not blown up more than LIMITED_DET_UPSCALE times for the detection.
+            val limitUpscale = AiConfig.translation?.paddleLimitUpscale == true
+            val upscaleCap = if (limitUpscale) LIMITED_DET_UPSCALE else Float.MAX_VALUE
+            val scale = min(min(limit / bitmap.width, limit / bitmap.height), upscaleCap)
             var targetW = (bitmap.width * scale).toInt()
             var targetH = (bitmap.height * scale).toInt()
 
@@ -342,6 +345,8 @@ class PaddleTextRecognizer(
 
     private fun preprocessForRecognition(bitmap: Bitmap): Bitmap {
         if (bitmap.isRecycled || bitmap.width < 10 || bitmap.height < 10) return bitmap
+        // A setting: without it the crop is read as it is, with no extra contrast or sharpening.
+        if (AiConfig.translation?.paddleSharpen == false) return bitmap
 
         return try {
             val result = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
@@ -754,11 +759,8 @@ class PaddleTextRecognizer(
     }
 
     companion object {
-        /**
-         * The detection image is at most this many times bigger than the image given to it. No limit by default
-         * (small text is found better when a small crop is enlarged). A value such as 2f makes crops much faster.
-         */
-        private const val MAX_DET_UPSCALE = Float.MAX_VALUE
+        /** The most a small image is enlarged for the detection when the setting to limit it is on. */
+        private const val LIMITED_DET_UPSCALE = 2f
 
         private val NEIGHBOR_DX = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
         private val NEIGHBOR_DY = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
