@@ -43,7 +43,27 @@ class OcrBox(
     val symWidth: Float = PageTextExtractor.DEFAULT_SYMBOL,
     val symHeight: Float = PageTextExtractor.DEFAULT_SYMBOL,
     val angle: Float = 0f,
-)
+) {
+    internal fun copy(
+        text: String = this.text,
+        x: Float = this.x,
+        y: Float = this.y,
+        width: Float = this.width,
+        height: Float = this.height,
+        symWidth: Float = this.symWidth,
+        symHeight: Float = this.symHeight,
+        angle: Float = this.angle,
+    ) = OcrBox(
+        text = text,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        symWidth = symWidth,
+        symHeight = symHeight,
+        angle = angle,
+    )
+}
 
 class PageTextExtractor(
     private val mode: OcrMode,
@@ -84,6 +104,7 @@ class PageTextExtractor(
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
 
         val paddingFactor = AiConfig.translateCollisionPadding
+        val filterOptions = AiConfig.translation?.filter
         val page = PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
         val isHybridMode = (mode == OcrMode.HYBRID)
 
@@ -114,20 +135,25 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
+                // 1) ML Kit
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
-                // Lettering that the small bubble detector sees and ML Kit missed (boxes without text).
-                val recoveredBoxes = recoverMissedBoxes(bitmap, mlBoxes)
-                if (mlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
+                // 2) تنظيف أولي لصناديق ML Kit
+                val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
+
+                // 3) BubbleDetector بعد التنظيف مع منع الصندوق الذي يلامس أكثر من صندوق واحد
+                val recoveredBoxes = recoverMissedBoxes(bitmap, cleanedMlBoxes)
+                if (cleanedMlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
+                    // 4) Paddle على الصناديق (ML Kit المنظّفة + المستعادة)
                     val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
                         bitmap = bitmap,
-                        mlBoxes = mlBoxes + recoveredBoxes,
+                        mlBoxes = cleanedMlBoxes + recoveredBoxes,
                     )
                     if (paddleRefinedBoxes.isEmpty()) return null
 
-                    page.blocks = TextBlockMerger.merge(
+                    val mergedPaddleBlocks = TextBlockMerger.merge(
                         blocks = paddleRefinedBoxes.map { it.toBlock() },
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
@@ -135,13 +161,14 @@ class PageTextExtractor(
                         isHybrid = true,
                         resolveCollisionsEnabled = true,
                     )
+                    // 5) تنظيف نهائي بعد Paddle
+                    page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
                 // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
-                // The recovered boxes are added after the merge: they have no text yet, the crop reading gives it.
                 val mergedMlBlocks = TextBlockMerger.merge(
-                    blocks = mlBoxes.map { it.toBlock() },
+                    blocks = cleanedMlBoxes.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
                     imgHeight = bitmap.height.toFloat(),
                     collisionPaddingFactor = paddingFactor,
@@ -186,8 +213,9 @@ class PageTextExtractor(
                                         overlappingBlocks = overlappingBlocks,
                                         recognizeCropBitmap = directRecognize,
                                     )
-                                    if (recognizedText.isNotBlank()) {
-                                        idx to block.copy(text = recognizedText.trim())
+                                    val cleaned = TextBlockMerger.cleanAndFilterText(recognizedText, filterOptions)
+                                    if (cleaned != null) {
+                                        idx to block.copy(text = cleaned)
                                     } else {
                                         null
                                     }
@@ -201,7 +229,7 @@ class PageTextExtractor(
                     }
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
-                    mergedMlBlocks.filter { it.text.isNotBlank() }
+                    TextBlockMerger.filterBlocks(mergedMlBlocks, filterOptions).toMutableList()
                 } finally {
                     fallbackRecognizer?.close()
                     if (fallbackRecognizer == null) {
@@ -221,7 +249,8 @@ class PageTextExtractor(
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
                     )
-                    page.blocks = expandedBlocks
+                    // 5) تنظيف نهائي بعد التعرف والتوسيع وحل التصادمات
+                    page.blocks = TextBlockMerger.filterBlocks(expandedBlocks, filterOptions).toMutableList()
                 }
             }
         }
@@ -247,15 +276,15 @@ class PageTextExtractor(
         }
         if (detected.isEmpty()) return emptyList()
 
-        // The size of a character is taken from what ML Kit found on this page, so the boxes fit its scale.
         val symWidth = medianOrDefault(existing.map { it.symWidth })
         val symHeight = medianOrDefault(existing.map { it.symHeight })
 
         val recovered = ArrayList<BubbleDetector.Box>()
         for (box in detected) {
-            if (box.classId == BubbleDetector.CLASS_BUBBLE) continue // the bubble itself, not its text
+            if (box.classId == BubbleDetector.CLASS_BUBBLE) continue
             if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !config.bubbleFreeText) continue
             if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
+            if (touchesMultipleBoxes(box, existing)) continue
             if (coveredFraction(box, existing) >= config.bubbleCoveredFraction) continue
             if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
             recovered.add(box)
@@ -276,10 +305,33 @@ class PageTextExtractor(
         }
     }
 
+    private fun touchesMultipleBoxes(
+        box: BubbleDetector.Box,
+        boxes: List<OcrBox>,
+        paddingPx: Float = 0f,
+    ): Boolean {
+        val bx1 = box.x - paddingPx
+        val by1 = box.y - paddingPx
+        val bx2 = box.x + box.width + paddingPx
+        val by2 = box.y + box.height + paddingPx
+
+        var count = 0
+        for (other in boxes) {
+            val overlaps = bx1 < other.x + other.width &&
+                bx2 > other.x &&
+                by1 < other.y + other.height &&
+                by2 > other.y
+            if (overlaps) {
+                count++
+                if (count > 1) return true
+            }
+        }
+        return false
+    }
+
     private fun medianOrDefault(values: List<Float>): Float =
         if (values.isEmpty()) DEFAULT_SYMBOL else values.sorted()[values.size / 2]
 
-    /** The part of [box] that the boxes in [existing] cover (0..1). */
     private fun coveredFraction(box: BubbleDetector.Box, existing: List<OcrBox>): Float {
         val area = box.width * box.height
         if (area <= 0f) return 1f
@@ -379,7 +431,6 @@ class PageTextExtractor(
         offsetY: Float,
         isLongPage: Boolean = false,
     ): List<OcrBox> {
-        // Without the filter (a setting) the page goes to ML Kit as it is, and no copy of the page is made.
         val useFilter = AiConfig.translation?.ocrFilter == true
         val filteredBitmap = if (useFilter) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
         return try {
@@ -508,7 +559,6 @@ class PageTextExtractor(
         val startX = max(0, (block.x - pad).roundToInt())
         val startY = max(0, (block.y - pad).roundToInt())
         val endX = min(bitmap.width, (block.x + block.width + pad).roundToInt())
-        
         val endY = min(bitmap.height, (block.y + block.height + pad).roundToInt())
         val cropW = endX - startX
         val cropH = endY - startY
@@ -583,26 +633,6 @@ class PageTextExtractor(
         y = y,
     )
 
-    private fun OcrBox.copy(
-        text: String = this.text,
-        x: Float = this.x,
-        y: Float = this.y,
-        width: Float = this.width,
-        height: Float = this.height,
-        symWidth: Float = this.symWidth,
-        symHeight: Float = this.symHeight,
-        angle: Float = this.angle,
-    ) = OcrBox(
-        text = text,
-        x = x,
-        y = y,
-        width = width,
-        height = height,
-        symWidth = symWidth,
-        symHeight = symHeight,
-        angle = angle,
-    )
-
     companion object {
         const val DEFAULT_SYMBOL = 15f
 
@@ -624,11 +654,39 @@ internal object TextBlockMerger {
     private val urlPattern = Regex("(?i)(https?://\\S+|www\\.\\S+|\\S+\\.(com|net|org|io|me|cc|tv|info))")
     private val symbolsFilterPattern = Regex("""[_~•°^@#$&|\-]""")
 
-    private const val MAX_ITERATIONS = 40       // بدل 8
-    private const val GAP_PX = 2f               // مسافة أمان بين الفقاعات
-    private const val MAX_DRIFT_FACTOR = 0.9f   // أقصى ابتعاد عن المكان الأصلي (نسبة من أكبر بُعد للصندوق)
+    private const val MAX_ITERATIONS = 40
+    private const val GAP_PX = 2f
+    private const val MAX_DRIFT_FACTOR = 0.9f
     private const val SHRINK_STEP = 0.93f
     private const val MAX_SHRINK_STEPS = 5
+
+    internal fun cleanAndFilterText(rawText: String, filterOptions: PageFilterOptions?): String? {
+        val cleanedText = rawText
+            .replace(urlPattern, "")
+            .replace(symbolsFilterPattern, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        if (cleanedText.isBlank()) return null
+        if (filterOptions != null && !PageFilter.keep(cleanedText, filterOptions)) return null
+        return cleanedText
+    }
+
+    internal fun filterBlocks(
+        blocks: List<TranslationBlock>,
+        filterOptions: PageFilterOptions?,
+    ): List<TranslationBlock> = blocks.mapNotNull { block ->
+        val cleaned = cleanAndFilterText(block.text, filterOptions) ?: return@mapNotNull null
+        block.copy(text = cleaned)
+    }
+
+    internal fun filterBoxes(
+        boxes: List<OcrBox>,
+        filterOptions: PageFilterOptions?,
+    ): List<OcrBox> = boxes.mapNotNull { box ->
+        val cleaned = cleanAndFilterText(box.text, filterOptions) ?: return@mapNotNull null
+        box.copy(text = cleaned)
+    }
 
     fun merge(
         blocks: List<TranslationBlock>,
@@ -641,29 +699,8 @@ internal object TextBlockMerger {
     ): MutableList<TranslationBlock> {
         if (blocks.isEmpty()) return mutableListOf()
 
-        val filteredBlocks = blocks.mapNotNull { block ->
-            val cleanedText = block.text
-                .replace(urlPattern, "")
-                .replace(symbolsFilterPattern, " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-
-            if (cleanedText.isBlank()) {
-                null
-            } else {
-                block.copy(text = cleanedText)
-            }
-        }
-
-        if (filteredBlocks.isEmpty()) return mutableListOf()
-
         val filterOptions = AiConfig.translation?.filter
-        val afterFilterBlocks = if (filterOptions != null) {
-            filteredBlocks.filter { block -> PageFilter.keep(block.text, filterOptions) }
-        } else {
-            filteredBlocks
-        }
-
+        val afterFilterBlocks = filterBlocks(blocks, filterOptions)
         if (afterFilterBlocks.isEmpty()) return mutableListOf()
 
         val isWebtoon = imgHeight > (imgWidth * 2.0f)
@@ -762,7 +799,6 @@ internal object TextBlockMerger {
         val origY = FloatArray(n) { blocks[it].y }
         val maxDrift = FloatArray(n) { max(blocks[it].width, blocks[it].height) * MAX_DRIFT_FACTOR }
 
-        // يحرّك صندوقاً مع احترام حدود الصورة وحدّ الابتعاد، ويرجع الإزاحة الفعلية
         fun shift(idx: Int, dx: Float, dy: Float): FloatArray {
             val b = blocks[idx]
             val minX = max(0f, origX[idx] - maxDrift[idx])
@@ -775,7 +811,6 @@ internal object TextBlockMerger {
             return floatArrayOf(nx - b.x, ny - b.y)
         }
 
-        // الصندوق الأصغر والأقرب لمكانه الأصلي يتحرك أكثر
         fun mobility(idx: Int): Float {
             val b = blocks[idx]
             val area = max(1f, b.width * b.height)
@@ -788,7 +823,6 @@ internal object TextBlockMerger {
 
             for (i in 0 until n) {
                 for (j in i + 1 until n) {
-                    // MTV: أقصر متجه يفصل A عن B (يدفع A بعيداً عن B)
                     val mtv = separationVector(blocks[i], blocks[j]) ?: continue
                     anyCollision = true
 
@@ -800,7 +834,6 @@ internal object TextBlockMerger {
                     val appliedA = shift(i, mtv[0] * shareA, mtv[1] * shareA)
                     val appliedB = shift(j, -mtv[0] * shareB, -mtv[1] * shareB)
 
-                    // ما لم يتحقق بسبب الحدود يُحوَّل للصندوق الآخر
                     val missX = mtv[0] - (appliedA[0] - appliedB[0])
                     val missY = mtv[1] - (appliedA[1] - appliedB[1])
                     if (abs(missX) > 0.5f || abs(missY) > 0.5f) {
@@ -814,7 +847,6 @@ internal object TextBlockMerger {
             if (!anyCollision) return
         }
 
-        // آخر حل: تصغير تدريجي للأصغر (وليس مرة واحدة كبيرة)
         for (i in 0 until n) {
             for (j in i + 1 until n) {
                 var steps = 0
@@ -853,11 +885,6 @@ internal object TextBlockMerger {
         return separationVector(a, b) != null
     }
 
-    /**
-     * SAT على المستطيلات المدوّرة. يرجع null إن لم يوجد تصادم،
-     * وإلا متجه الدفع الأدنى (MTV) الذي يُبعد A عن B، مع هامش GAP_PX.
-     * يعمل صحيحاً مع الفقاعات المائلة والعمودية، بدل تقريب الفصل بمحاور X/Y فقط.
-     */
     private fun separationVector(a: TranslationBlock, b: TranslationBlock): FloatArray? {
         val radA = Math.toRadians(a.angle.toDouble())
         val cosA = cos(radA).toFloat()
@@ -871,7 +898,6 @@ internal object TextBlockMerger {
         val hwB = b.width / 2f
         val hhB = b.height / 2f
 
-        // من B إلى A
         val dx = (a.x + hwA) - (b.x + hwB)
         val dy = (a.y + hhA) - (b.y + hhB)
 
@@ -888,7 +914,7 @@ internal object TextBlockMerger {
             val rA = hwA * abs(cosA * ax + sinA * ay) + hhA * abs(-sinA * ax + cosA * ay)
             val rB = hwB * abs(cosB * ax + sinB * ay) + hhB * abs(-sinB * ax + cosB * ay)
             val overlap = rA + rB - abs(dist)
-            if (overlap <= 0f) return null // محور فاصل => لا تصادم
+            if (overlap <= 0f) return null
             if (overlap < best) {
                 best = overlap
                 val s = if (dist >= 0f) 1f else -1f
