@@ -11,15 +11,54 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
+import eu.kanade.translation.translator.TextTranslatorLanguage
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Keeps a word of the translation from being cut across lines. In order:
+ * 1. the text size is limited so the longest word fits the width of the box;
+ * 2. if that makes the text smaller than the smallest readable size, the side padding of the box is removed;
+ * 3. if that is not enough, the box becomes wider, within clear limits (the maximum, the edges of the page and
+ *    the neighbouring boxes), and the white area that hides the original text grows with it.
+ * Nothing of this is used when the translation language is written without spaces ([targetLanguage]).
+ */
+class WordFitOptions(
+    val enabled: Boolean = true,
+    /** The smallest readable text size, as a part of the size of the characters of the original text. */
+    val minSizeFraction: Float = 0.55f,
+    /** How much wider than the original box a box may become (1.4 = 40% wider). */
+    val maxExpandFactor: Float = 1.4f,
+    val targetLanguage: TextTranslatorLanguage? = null,
+) {
+    /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
+    val signature: String
+        get() = "wf${if (enabled) 1 else 0}_${(minSizeFraction * 100).roundToInt()}_${(maxExpandFactor * 100).roundToInt()}"
+}
 
 object PageTranslationRenderer {
 
     private const val MIN_BOX_PX = 6f
     private const val MIN_TEXT_PX = 10
     private const val MAX_TEXT_PX = 220
+
+    /** The part of the width of a box kept empty on each side of the text. */
+    private const val TEXT_PADDING = 0.03f
+
+    /** Words are measured at this text size; the width grows in proportion to the size. */
+    private const val MEASURE_SIZE = 100f
+
+    /** Measuring is not exact to the pixel, so a word may use only this part of the width. */
+    private const val FIT_SAFETY = 0.98f
+
+    /** Free pixels kept between a box that grows and the box next to it. */
+    private const val NEIGHBOUR_GAP = 8f
+
+    /** A box turned by up to this many degrees still counts as straight. */
+    private const val GROW_MAX_ANGLE = 5f
     private const val BUBBLE_COLOR = Color.WHITE
 
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
@@ -38,6 +77,7 @@ object PageTranslationRenderer {
         typeface: Typeface = Typeface.DEFAULT,
         boldText: Boolean = true,
         inPlace: Boolean = false,
+        wordFit: WordFitOptions = WordFitOptions(),
     ): Bitmap {
         if (page.imgWidth <= 0f || page.blocks.none { it.translation.isNotBlank() }) return source
         val output = if (inPlace && source.isMutable && source.config == Bitmap.Config.ARGB_8888) {
@@ -56,12 +96,14 @@ object PageTranslationRenderer {
             color = BUBBLE_COLOR
         }
 
-        for (block in validBlocks) {
-            eraseOriginalText(output, canvas, block, scale, fillPaint)
+        val placed = placeBlocks(validBlocks, scale, output.width.toFloat(), typeface, boldText, wordFit)
+
+        for (item in placed) {
+            eraseOriginalText(output, canvas, item.block, scale, fillPaint)
         }
 
-        for (block in validBlocks) {
-            drawTranslatedText(canvas, block, scale, typeface, boldText)
+        for (item in placed) {
+            drawTranslatedText(canvas, item, scale, typeface, boldText)
         }
 
         return output
@@ -93,16 +135,17 @@ object PageTranslationRenderer {
 
     private fun drawTranslatedText(
         canvas: Canvas,
-        block: TranslationBlock,
+        placed: Placed,
         scale: Float,
         typeface: Typeface,
         boldText: Boolean,
     ) {
+        val block = placed.block
         val maxCanvasW = canvas.width.toFloat()
         val maxCanvasH = canvas.height.toFloat()
         if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return
 
-        val paddingX = block.width * scale * 0.03f
+        val paddingX = block.width * scale * placed.paddingX
         val paddingY = block.height * scale * 0.03f
 
         val left = ((block.x + block.width) * scale - paddingX).coerceAtMost(maxCanvasW)
@@ -128,7 +171,7 @@ object PageTranslationRenderer {
             color = Color.BLACK
         }
 
-        val layout = fitText(block.translation, paint, width.toInt(), height.toInt())
+        val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), placed.maxNoBreakSize)
 
         canvas.save()
         canvas.translate(left + width / 2f, top + height / 2f)
@@ -136,6 +179,144 @@ object PageTranslationRenderer {
         canvas.translate(-layout.width / 2f, -layout.height / 2f)
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    /** A block as it will be drawn: possibly wider, with its own side padding and its largest size without a cut word. */
+    private class Placed(
+        val block: TranslationBlock,
+        /** The side padding of the text, as a part of the width of the box. */
+        val paddingX: Float,
+        /** The largest text size (pixels) at which no word is cut, or null when the rule is not used. */
+        val maxNoBreakSize: Int?,
+    )
+
+    private fun placeBlocks(
+        blocks: List<TranslationBlock>,
+        scale: Float,
+        canvasWidth: Float,
+        typeface: Typeface,
+        boldText: Boolean,
+        options: WordFitOptions,
+    ): List<Placed> {
+        val plain = blocks.map { Placed(it, TEXT_PADDING, null) }
+        if (!options.enabled || options.targetLanguage?.writtenWithoutSpaces == true) return plain
+
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.typeface = typeface
+            isFakeBoldText = boldText
+            textSize = MEASURE_SIZE
+        }
+        // Where every box is now (in pixels of the output); it is updated as boxes grow, so they never grow into each other.
+        val rects = blocks.map { RectF(it.x * scale, it.y * scale, (it.x + it.width) * scale, (it.y + it.height) * scale) }
+            .toMutableList()
+        val result = ArrayList<Placed>(blocks.size)
+
+        for ((index, source) in blocks.withIndex()) {
+            val longest = longestWordWidth(source.translation, paint)
+            if (longest <= 0f) {
+                result.add(plain[index])
+                continue
+            }
+            var block = source
+            var paddingX = TEXT_PADDING
+            val boxWidth = source.width * scale
+            var textWidth = boxWidth * (1f - 2f * paddingX)
+            val minSize = max(
+                MIN_TEXT_PX.toFloat(),
+                options.minSizeFraction * min(source.symWidth, source.symHeight) * scale,
+            )
+
+            // 1. A word wider than the box would be cut. First the side padding goes.
+            if (maxSizeFor(textWidth, longest) < minSize) {
+                paddingX = 0f
+                textWidth = boxWidth
+
+                // 2. Still too small: the box becomes wider, within clear limits.
+                if (maxSizeFor(textWidth, longest) < minSize && canGrow(source)) {
+                    val needed = longest * minSize / MEASURE_SIZE / FIT_SAFETY
+                    val widest = min(boxWidth * options.maxExpandFactor, canvasWidth)
+                    val (roomLeft, roomRight) = roomAround(rects, index, canvasWidth)
+                    val grow = (needed - boxWidth).coerceIn(0f, max(0f, min(widest - boxWidth, roomLeft + roomRight)))
+                    if (grow > 0f) {
+                        var left = grow / 2f
+                        var right = grow / 2f
+                        if (left > roomLeft) {
+                            right += left - roomLeft
+                            left = roomLeft
+                        }
+                        if (right > roomRight) {
+                            left = min(roomLeft, left + right - roomRight)
+                            right = roomRight
+                        }
+                        val newLeft = rects[index].left - left
+                        val newWidth = boxWidth + left + right
+                        block = source.copy(x = newLeft / scale, width = newWidth / scale)
+                        rects[index] = RectF(newLeft, rects[index].top, newLeft + newWidth, rects[index].bottom)
+                        textWidth = newWidth
+                    }
+                }
+            }
+
+            // The text may be as big as the longest word allows; when even that is under the smallest size
+            // that can be drawn, the rule is dropped for this block and the old behaviour stays.
+            val limit = maxSizeFor(textWidth, longest).toInt()
+            result.add(Placed(block, paddingX, if (limit >= MIN_TEXT_PX) limit else null))
+        }
+        return result
+    }
+
+    /** The largest text size at which a word that is [longest] wide at [MEASURE_SIZE] fits [width]. */
+    private fun maxSizeFor(width: Float, longest: Float): Float =
+        floor(width * FIT_SAFETY * MEASURE_SIZE / longest)
+
+    /** Only a box that is drawn straight can grow sideways (a turned one would grow along its slope). */
+    private fun canGrow(block: TranslationBlock): Boolean =
+        abs(block.angle) <= GROW_MAX_ANGLE || abs(block.angle) > VERTICAL_ANGLE
+
+    /** Free space to the left and to the right of box [index] before a box next to it or the page edge. */
+    private fun roomAround(rects: List<RectF>, index: Int, canvasWidth: Float): Pair<Float, Float> {
+        val box = rects[index]
+        var leftLimit = 0f
+        var rightLimit = canvasWidth
+        for ((other, rect) in rects.withIndex()) {
+            if (other == index) continue
+            if (rect.bottom <= box.top || rect.top >= box.bottom) continue // not on the same line
+            if (rect.right <= box.left + 1f) leftLimit = max(leftLimit, rect.right + NEIGHBOUR_GAP)
+            if (rect.left >= box.right - 1f) rightLimit = min(rightLimit, rect.left - NEIGHBOUR_GAP)
+        }
+        return max(0f, box.left - leftLimit) to max(0f, rightLimit - box.right)
+    }
+
+    /** The width, at [MEASURE_SIZE], of the widest word (parts between spaces) that cannot be broken in the middle. */
+    private fun longestWordWidth(text: String, paint: TextPaint): Float {
+        var longest = 0f
+        for (word in text.split(whitespace)) {
+            if (word.isEmpty() || hasSpacelessScript(word)) continue
+            longest = max(longest, paint.measureText(word))
+        }
+        return longest
+    }
+
+    /** A word with Chinese, Japanese, Korean, Thai... characters may be broken between characters. */
+    private fun hasSpacelessScript(word: String): Boolean {
+        var i = 0
+        while (i < word.length) {
+            val cp = word.codePointAt(i)
+            when (Character.UnicodeScript.of(cp)) {
+                Character.UnicodeScript.HAN,
+                Character.UnicodeScript.HIRAGANA,
+                Character.UnicodeScript.KATAKANA,
+                Character.UnicodeScript.HANGUL,
+                Character.UnicodeScript.THAI,
+                Character.UnicodeScript.LAO,
+                Character.UnicodeScript.KHMER,
+                Character.UnicodeScript.MYANMAR,
+                -> return true
+                else -> Unit
+            }
+            i += Character.charCount(cp)
+        }
+        return false
     }
 
     private data class BoxMetrics(
@@ -159,9 +340,17 @@ object PageTranslationRenderer {
         return BoxMetrics(left, top, right, bottom, width, height)
     }
 
-    private fun fitText(text: String, paint: TextPaint, width: Int, height: Int): StaticLayout {
+    private fun fitText(
+        text: String,
+        paint: TextPaint,
+        width: Int,
+        height: Int,
+        maxNoBreakSize: Int? = null,
+    ): StaticLayout {
         val low = MIN_TEXT_PX
-        val high = max(low, min(height, MAX_TEXT_PX))
+        // The text is never bigger than what lets its longest word stay whole on one line.
+        val sizeLimit = if (maxNoBreakSize != null) min(MAX_TEXT_PX, maxNoBreakSize) else MAX_TEXT_PX
+        val high = max(low, min(height, sizeLimit))
         var bestSize = low
         var bestLayout: StaticLayout? = null
 
