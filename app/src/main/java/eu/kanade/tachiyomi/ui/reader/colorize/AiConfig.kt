@@ -8,6 +8,7 @@ import eu.kanade.translation.MangaTranslationContext
 import eu.kanade.translation.OcrMode
 import eu.kanade.translation.PageFilterOptions
 import eu.kanade.translation.TranslationFont
+import eu.kanade.translation.WordFitOptions
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import eu.kanade.translation.translator.TextTranslatorLanguage
 import eu.kanade.translation.translator.TextTranslators
@@ -49,7 +50,20 @@ class TranslationConfig(
     val bubbleFreeText: Boolean = true,
     /** Detected lettering counts as already read when ML Kit's boxes cover this part of it (0..1). */
     val bubbleCoveredFraction: Float = 0.35f,
+    /** A word of the translation is never cut across lines (see [WordFitOptions]). */
+    val wordFit: Boolean = true,
+    /** The smallest text size before the box is widened, as a part of the size of the original characters. */
+    val wordFitMinSize: Float = 0.55f,
+    /** How much wider than the original a box may become (1.4 = 40% wider). */
+    val wordFitMaxExpand: Float = 1.4f,
 ) {
+    fun wordFitOptions() = WordFitOptions(
+        enabled = wordFit,
+        minSizeFraction = wordFitMinSize,
+        maxExpandFactor = wordFitMaxExpand,
+        targetLanguage = settings.to,
+    )
+
     /** The settings with the page language chosen for the manga being processed (when auto language is on). */
     fun effectiveSettings(): TranslatorSettings {
         val language = AutoLanguage.resolve(
@@ -417,6 +431,9 @@ object AiConfig {
             bubbleDetector = p.translateBubbleDetector.get(),
             bubbleFreeText = p.translateBubbleFreeText.get(),
             bubbleCoveredFraction = p.translateBubbleCovered.get().coerceIn(5, 95) / 100f,
+            wordFit = p.translateWordFit.get(),
+            wordFitMinSize = p.translateWordFitMinSize.get().coerceIn(20, 100) / 100f,
+            wordFitMaxExpand = 1f + p.translateWordFitMaxExpand.get().coerceIn(0, 100) / 100f,
         )
     }
 }
