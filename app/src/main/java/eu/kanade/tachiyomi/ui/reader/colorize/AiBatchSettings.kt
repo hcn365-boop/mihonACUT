@@ -81,9 +81,21 @@ internal fun BatchSettings(base: ReaderPreferences) {
         Text(stringResource(MR.strings.ai_batch_copy_realtime))
     }
 
-    Section(stringResource(MR.strings.ai_batch_section_colorize), open == 0, { open = if (open == 0) -1 else 0 }) { ColorizeSettings(prefs) }
-    Section(stringResource(MR.strings.ai_batch_section_upscale), open == 1, { open = if (open == 1) -1 else 1 }) { UpscaleSettings(prefs) }
-    Section(stringResource(MR.strings.ai_batch_section_translate), open == 2, { open = if (open == 2) -1 else 2 }) {
+    Section(
+        stringResource(MR.strings.ai_batch_section_colorize),
+        open == 0,
+        { open = if (open == 0) -1 else 0 },
+    ) { ColorizeSettings(prefs) }
+    Section(
+        stringResource(MR.strings.ai_batch_section_upscale),
+        open == 1,
+        { open = if (open == 1) -1 else 1 },
+    ) { UpscaleSettings(prefs) }
+    Section(
+        stringResource(MR.strings.ai_batch_section_translate),
+        open == 2,
+        { open = if (open == 2) -1 else 2 },
+    ) {
         TranslationSection(prefs, inReader = false)
         OcrAdvancedSection(prefs)
     }
