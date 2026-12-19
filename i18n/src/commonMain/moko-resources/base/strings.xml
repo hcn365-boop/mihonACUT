@@ -1203,6 +1203,11 @@
     <string name="ai_translate_delete_confirm_title">%1$s?</string>
     <string name="ai_translate_deleted_count">Deleted %1$d saved texts</string>
     <string name="ai_translate_deleted_done">Deleted</string>
+    <string name="ai_wordfit_title">Text fitting in the bubbles</string>
+    <string name="ai_wordfit_enabled">Never cut a word across lines: the side padding goes first, then the bubble gets wider within the limits below</string>
+    <string name="ai_wordfit_min_size">Smallest text before the bubble is widened (of the size of the original characters)</string>
+    <string name="ai_wordfit_max_expand">Most a bubble may be widened (extra width)</string>
+    <string name="ai_wordfit_note">Not used when the translation language is written without spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese). A bubble never grows into a neighbouring bubble or past the page edge.</string>
     <string name="ai_translate_show_original">Show the original text (the translation stays on and saved, and comes back when this is off)</string>
 
     <!-- AI Acceleration & Runtime -->
