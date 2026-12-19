@@ -70,12 +70,12 @@ object PageColorizer {
     private const val JPEG_QUALITY = 95
 
     /**
-     * Pages whose short side is at least this many pixels are read (OCR) from the original image right away,
-     * while the image steps run. Off (Int.MAX_VALUE): the text is read from the image the image steps made
-     * (enlarged / colorized), as it always was, because that image reads better. Use a value such as 900 to read
-     * big pages earlier, from the original.
+     * When the setting "read the text from the original image" is on, pages whose short side is at least this
+     * many pixels are read right away from the original, while the image steps run. Smaller pages wait for the
+     * enlarged image, which reads better. With the setting off, the text is always read from the image the
+     * image steps made (enlarged / colorized).
      */
-    private const val EARLY_OCR_MIN_SHORT_SIDE = Int.MAX_VALUE
+    private const val EARLY_OCR_MIN_SHORT_SIDE = 900
 
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
     private const val DEFAULT_COLORIZE_FILTER_GREEN = 255
@@ -343,6 +343,7 @@ object PageColorizer {
                     config.ocrMode.name,
                     config.font.name,
                     config.filter.signature,
+                    config.wordFitOptions().signature,
                     AiConfig.forceTranslate(MangaTranslationContext.mangaId).toString(),
                 )
                 "${baseName}_T$key"
@@ -401,7 +402,8 @@ object PageColorizer {
 
             // Reading the text does not need the enlarged image, so it starts now and runs together with the
             // image steps (the translation request then waits less after them).
-            val ocrOnOriginal = translationConfig != null && shortSide >= EARLY_OCR_MIN_SHORT_SIDE
+            val ocrOnOriginal = translationConfig != null && translationConfig.ocrOnOriginal &&
+                shortSide >= EARLY_OCR_MIN_SHORT_SIDE
             var translationDeferred: Deferred<PageTranslation?>? = null
             var enqueueTask: Deferred<Unit>? = null
             if (translationConfig != null && effective != null && ocrOnOriginal) {
@@ -917,7 +919,7 @@ object PageColorizer {
         if (pixels > AiConfig.upscaleFinalPassMaxPixels) return page
         if (pixels * (14 + 4 * 21) > AiConfig.memoryBudgetBytes) return page
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.upscaleAcceleration
-        val key = "${acceleration}_${AiConfig.aiThreads}"
+        val key = "${acceleration}_${AiConfig.aiThreads}_${OrtSessions.optionsSignature()}"
 
         val engine = acnetManager.getOrPut(key) { Anime4kUpscaler(context, acceleration, AiConfig.aiThreads) }
 
@@ -986,7 +988,13 @@ object PageColorizer {
         var retained: Bitmap? = null
         try {
             val result = logStep("5b.renderer.render(blocks=${translatedPage.blocks.size})") {
-                PageTranslationRenderer.render(target, translatedPage, config.font.typeface(context), inPlace = true)
+                PageTranslationRenderer.render(
+                    target,
+                    translatedPage,
+                    config.font.typeface(context),
+                    inPlace = true,
+                    wordFit = config.wordFitOptions(),
+                )
             }
             if (result !== target) drawn = result
 
@@ -1118,7 +1126,7 @@ object PageColorizer {
     private fun colorizerEngine(context: Context, model: File): MangaColorizer {
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.colorizeAcceleration
         val sam = samActive(context)
-        val setup = "$acceleration/${AiConfig.aiThreads}/sam=$sam"
+        val setup = "$acceleration/${AiConfig.aiThreads}/sam=$sam/${OrtSessions.optionsSignature()}"
         val key = "${model.absolutePath}_${setup}_${model.lastModified()}"
         return colorizerManager.getOrPut(key) {
             logcat(LogPriority.DEBUG) { "[Perf] Creating MangaColorizer engine ($setup)" }
@@ -1153,7 +1161,7 @@ object PageColorizer {
         val files = chosenModelFiles(context)
         if (files.isEmpty() || files.any { it.length() == 0L }) return null
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.upscaleAcceleration
-        val key = "models_${files.joinToString("|") { "${it.name}_${it.lastModified()}" }}_${acceleration}_${AiConfig.aiThreads}"
+        val key = "models_${files.joinToString("|") { "${it.name}_${it.lastModified()}" }}_${acceleration}_${AiConfig.aiThreads}_${OrtSessions.optionsSignature()}"
         return upscalerManager.getOrPut(key) {
             logcat(LogPriority.DEBUG) { "[Perf] Creating Anime4kStageUpscaler engine ($acceleration, threads=${AiConfig.aiThreads})" }
             Anime4kStageUpscaler(files, acceleration, AiConfig.aiThreads)
