@@ -59,6 +59,40 @@ internal fun OcrAdvancedSection(prefs: AiPrefs) {
             range = 10..90,
         )
     }
+    WordFitSection(prefs)
+}
+
+/** Keeps a word of the translation from being cut across lines. These settings can belong to one manga. */
+@Composable
+private fun WordFitSection(prefs: AiPrefs) {
+    val wordFit by prefs.translateWordFit.collectAsState()
+
+    Text(
+        text = stringResource(MR.strings.ai_wordfit_title),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    CheckboxItem(
+        label = stringResource(MR.strings.ai_wordfit_enabled),
+        pref = prefs.translateWordFit,
+    )
+    if (wordFit) {
+        PercentSlider(
+            label = stringResource(MR.strings.ai_wordfit_min_size),
+            pref = prefs.translateWordFitMinSize,
+            range = 30..100,
+        )
+        PercentSlider(
+            label = stringResource(MR.strings.ai_wordfit_max_expand),
+            pref = prefs.translateWordFitMaxExpand,
+            range = 0..100,
+        )
+        Text(
+            text = stringResource(MR.strings.ai_wordfit_note),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
 }
 
 /** How the reader shows a page while it is being processed. General settings, not per manga. */
