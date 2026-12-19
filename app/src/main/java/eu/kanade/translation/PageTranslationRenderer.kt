@@ -36,7 +36,9 @@ class WordFitOptions(
 ) {
     /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
     val signature: String
-        get() = "wf${if (enabled) 1 else 0}_${(minSizeFraction * 100).roundToInt()}_${(maxExpandFactor * 100).roundToInt()}"
+        get() = "wf${if (enabled) 1 else 0}_${percent(minSizeFraction)}_${percent(maxExpandFactor)}"
+
+    private fun percent(value: Float) = (value * 100).roundToInt()
 }
 
 object PageTranslationRenderer {
@@ -181,7 +183,10 @@ object PageTranslationRenderer {
         canvas.restore()
     }
 
-    /** A block as it will be drawn: possibly wider, with its own side padding and its largest size without a cut word. */
+    /**
+     * A block as it will be drawn: possibly wider, with its own side padding
+     * and its largest size without a cut word.
+     */
     private class Placed(
         val block: TranslationBlock,
         /** The side padding of the text, as a part of the width of the box. */
@@ -206,8 +211,10 @@ object PageTranslationRenderer {
             isFakeBoldText = boldText
             textSize = MEASURE_SIZE
         }
-        // Where every box is now (in pixels of the output); it is updated as boxes grow, so they never grow into each other.
-        val rects = blocks.map { RectF(it.x * scale, it.y * scale, (it.x + it.width) * scale, (it.y + it.height) * scale) }
+        // Where every box is now (in pixels of the output). It is updated as boxes grow,
+        // so they never grow into each other.
+        val rects = blocks
+            .map { RectF(it.x * scale, it.y * scale, (it.x + it.width) * scale, (it.y + it.height) * scale) }
             .toMutableList()
         val result = ArrayList<Placed>(blocks.size)
 
