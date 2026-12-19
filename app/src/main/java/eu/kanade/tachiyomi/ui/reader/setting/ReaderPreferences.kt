@@ -314,6 +314,15 @@ class ReaderPreferences(
     // Percent of a detected lettering that ML Kit's boxes must cover for it to count as already read
     val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 35)
 
+    // How the translated text is kept from cutting a word across lines (can be kept per manga)
+    val translateWordFit: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_word_fit", true)
+
+    // Percent of the size of the original characters that the text may shrink to before the box is widened
+    val translateWordFitMinSize: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_min_size", 55)
+
+    // Percent of extra width a box may get
+    val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 40)
+
     // Hide the translation to see the pages as they are, without turning the translation off (general setting)
     val translateShowOriginal: Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_show_original", false)
