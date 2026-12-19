@@ -197,7 +197,8 @@ class PagerPageHolder(
 
     /** The original page is shown first only when it is what the viewer would show (no split, no rotation). */
     private fun canShowPreview(): Boolean =
-        AiConfig.anyEnabled && !viewer.config.dualPageRotateToFit && !viewer.config.dualPageSplit
+        AiConfig.anyEnabled && AiConfig.showOriginalFirst &&
+            !viewer.config.dualPageRotateToFit && !viewer.config.dualPageSplit
 
     /**
      * Shows the original page while the processed one is made.
@@ -209,7 +210,7 @@ class PagerPageHolder(
         previewReady = CompletableDeferred()
         withUIContext {
             setImage(source, false, imageConfig())
-            showProcessingIndicator()
+            if (AiConfig.processingIndicator) showProcessingIndicator()
         }
         return true
     }
@@ -228,7 +229,7 @@ class PagerPageHolder(
                 val processing = async { prepareImage(streamFn) }
                 if (canShowPreview()) {
                     // A page that is ready at once (already in the cache) needs no preview.
-                    val early = withTimeoutOrNull(PREVIEW_DELAY_MS) { processing.await() }
+                    val early = withTimeoutOrNull(AiConfig.previewDelayMs) { processing.await() }
                     if (early == null) previewShown = showPreview(streamFn)
                 }
                 processing.await()
@@ -241,7 +242,11 @@ class PagerPageHolder(
                 val pageImageConfig = imageConfig()
                 when (prepared) {
                     is PreparedImage.DirectBitmap -> {
-                        if (previewShown) replaceImage(prepared.bitmap, pageImageConfig) else setImage(prepared.bitmap, pageImageConfig)
+                        if (previewShown) {
+                            replaceImage(prepared.bitmap, pageImageConfig)
+                        } else {
+                            setImage(prepared.bitmap, pageImageConfig)
+                        }
                         if (prepared.background != null) {
                             pageBackground = prepared.background
                         }
@@ -447,15 +452,8 @@ class PagerPageHolder(
     }
 }
 
-/**
- * The original page appears only if the processed one is not ready after this many milliseconds.
- * 0: it appears at once whenever the AI features are on. A value such as 250 avoids a flash of the original
- * on a page that was already processed (in the cache).
- */
-private const val PREVIEW_DELAY_MS = 0L
-
 /** The longest wait for the original page to be on screen before the processed one replaces it. */
-private const val PREVIEW_READY_TIMEOUT_MS = 3000L
+private const val PREVIEW_READY_TIMEOUT_MS = 1500L
 
 /** The size of the small spinner shown while the processed page is made, compared to the normal one. */
 private const val PROCESSING_INDICATOR_SCALE = 0.6f
