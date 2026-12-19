@@ -494,7 +494,8 @@ object PageColorizer {
                         ioScope.launch {
                             runCatching {
                                 if (!upscaledBitmap.isRecycled) {
-                                    saveCachedPage(stageFile, encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stageAsync"))
+                                    val bytes = encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stageAsync")
+                                    saveCachedPage(stageFile, bytes)
                                 }
                             }
                         }
@@ -1161,7 +1162,9 @@ object PageColorizer {
         val files = chosenModelFiles(context)
         if (files.isEmpty() || files.any { it.length() == 0L }) return null
         val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.upscaleAcceleration
-        val key = "models_${files.joinToString("|") { "${it.name}_${it.lastModified()}" }}_${acceleration}_${AiConfig.aiThreads}_${OrtSessions.optionsSignature()}"
+        val fileStamp = files.joinToString("|") { "${it.name}_${it.lastModified()}" }
+        val setup = "${acceleration}_${AiConfig.aiThreads}_${OrtSessions.optionsSignature()}"
+        val key = "models_${fileStamp}_$setup"
         return upscalerManager.getOrPut(key) {
             logcat(LogPriority.DEBUG) { "[Perf] Creating Anime4kStageUpscaler engine ($acceleration, threads=${AiConfig.aiThreads})" }
             Anime4kStageUpscaler(files, acceleration, AiConfig.aiThreads)
