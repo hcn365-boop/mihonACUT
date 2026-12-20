@@ -14,7 +14,6 @@ import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
-import java.io.Closeable
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -29,6 +28,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.cancellation.CancellationException
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
@@ -135,13 +135,27 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
+                // 0) المسار الجديد: BubbleDetector ثم ML Kit بالتوازي على القصّات لتحديد مكان وحجم وعدد الفقاعات،
+                //    ثم الدمج الحالي (أو صندوق الـ detector إن لم يجد ML Kit شيئًا)، ثم Paddle للنص، ثم التنظيف.
+                var detectorRan = false
+                val regions = detectTextRegions(bitmap)
+                if (regions != null) {
+                    detectorRan = true
+                    if (regions.isNotEmpty()) {
+                        page.blocks = extractBubbleFirst(bitmap, regions, paddingFactor, filterOptions)
+                        return page.takeIf { it.blocks.isNotEmpty() }
+                    }
+                }
+
+                // المسار القديم: يعمل فقط إذا كان الـ detector مغلقًا أو لم يجد شيئًا
                 // 1) ML Kit
                 val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
                 // 2) تنظيف أولي لصناديق ML Kit
                 val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
 
                 // 3) BubbleDetector بعد التنظيف مع منع الصندوق الذي يلامس أكثر من صندوق واحد
-                val recoveredBoxes = recoverMissedBoxes(bitmap, cleanedMlBoxes)
+                //    (لا يُعاد تشغيله إذا شُغّل أعلاه ولم يجد شيئًا)
+                val recoveredBoxes = if (detectorRan) emptyList() else recoverMissedBoxes(bitmap, cleanedMlBoxes)
                 if (cleanedMlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
@@ -178,84 +192,239 @@ class PageTextExtractor(
                 ) + recoveredBoxes.map { it.toBlock() }
                 if (mergedMlBlocks.isEmpty()) return null
 
-                val activeSession = session
-                val ctx = context
-                var ownedCloseable: Closeable? = null
-                var fallbackRecognizer: HybridTextRecognizer? = null
-
-                val recognizedBlocks = try {
-                    val directRecognize: suspend (Bitmap) -> String = when {
-                        activeSession != null -> { cropBmp: Bitmap ->
-                            activeSession.recognizeHybridCropDirect(cropBmp)
-                        }
-                        ctx != null -> {
-                            val recognizer = HybridTextRecognizer(ctx, recognizerLanguage)
-                            fallbackRecognizer = recognizer
-                            ownedCloseable = recognizer
-                            { cropBmp: Bitmap -> recognizer.recognizeDirect(cropBmp) }
-                        }
-                        else -> { cropBmp: Bitmap ->
-                            paddleBoxes(InputImage.fromBitmap(cropBmp, 0)).joinToString("\n") { it.text.trim() }
-                        }
-                    }
-
-                    val semaphore = Semaphore(permits = workerPermits)
-                    coroutineScope {
-                        mergedMlBlocks.mapIndexed { idx, block ->
-                            async(Dispatchers.Default) {
-                                semaphore.withPermit {
-                                    val overlappingBlocks = mergedMlBlocks.filterIndexed { otherIdx, other ->
-                                        otherIdx != idx && blocksOverlap(block, other)
-                                    }
-                                    val recognizedText = recognizeBlockCropWithOverlapReOcr(
-                                        bitmap = bitmap,
-                                        block = block,
-                                        overlappingBlocks = overlappingBlocks,
-                                        recognizeCropBitmap = directRecognize,
-                                    )
-                                    val cleaned = TextBlockMerger.cleanAndFilterText(recognizedText, filterOptions)
-                                    if (cleaned != null) {
-                                        idx to block.copy(text = cleaned)
-                                    } else {
-                                        null
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                            .filterNotNull()
-                            .sortedBy { it.first }
-                            .map { it.second }
-                            .toMutableList()
-                    }
-                } catch (e: Exception) {
-                    logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to ML Kit blocks" }
-                    TextBlockMerger.filterBlocks(mergedMlBlocks, filterOptions).toMutableList()
-                } finally {
-                    fallbackRecognizer?.close()
-                    if (fallbackRecognizer == null) {
-                        ownedCloseable?.close()
-                    }
-                }
-
-                if (recognizedBlocks.isNotEmpty()) {
-                    val expandedBlocks = TextBlockMerger.expandBlocks(
-                        blocks = recognizedBlocks,
-                        imgWidth = bitmap.width.toFloat(),
-                        imgHeight = bitmap.height.toFloat(),
-                        collisionPaddingFactor = paddingFactor,
-                    )
-                    TextBlockMerger.resolveCollisions(
-                        blocks = expandedBlocks,
-                        imgWidth = bitmap.width.toFloat(),
-                        imgHeight = bitmap.height.toFloat(),
-                    )
-                    // 5) تنظيف نهائي بعد التعرف والتوسيع وحل التصادمات
-                    page.blocks = TextBlockMerger.filterBlocks(expandedBlocks, filterOptions).toMutableList()
-                }
+                // Paddle يقرأ نص كل كتلة ثم توسيع وحل تصادمات وتنظيف نهائي
+                page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, paddingFactor, filterOptions)
             }
         }
 
         return page.takeIf { it.blocks.isNotEmpty() }
+    }
+
+    /** A region found by the bubble detector, with the boxes ML Kit found inside it (empty when it found none). */
+    private class RegionRead(val region: BubbleDetector.Box, val mlBoxes: List<OcrBox>)
+
+    /**
+     * Runs the bubble detector and keeps the regions that hold lettering.
+     * @return null when the detector is switched off (the old path then runs), otherwise the regions
+     * (empty when it found nothing, has no model file or failed)
+     */
+    private suspend fun detectTextRegions(bitmap: Bitmap): List<BubbleDetector.Box>? {
+        val config = AiConfig.translation ?: return null
+        if (!config.bubbleDetector) return null
+        val ctx = context ?: return null
+        val detected = try {
+            BubbleDetector.detect(ctx, bitmap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Bubble detector failed" }
+            return emptyList()
+        }
+
+        val candidates = detected
+            .filter { it.classId != BubbleDetector.CLASS_BUBBLE }
+            .filter { it.classId != BubbleDetector.CLASS_TEXT_FREE || config.bubbleFreeText }
+            .filter { it.width >= MIN_BOX_PX && it.height >= MIN_BOX_PX }
+            .sortedByDescending { it.score }
+
+        // NMS of the detector works per class: drop a box that repeats a better one of another class
+        val kept = ArrayList<BubbleDetector.Box>()
+        for (box in candidates) {
+            val duplicate = kept.any {
+                BubbleDetector.iou(it, box) > 0.5f || insideFraction(box, it) >= REGION_DUPLICATE_INSIDE
+            }
+            if (!duplicate) kept.add(box)
+        }
+        logcat(LogPriority.DEBUG) { "[Perf] BubbleFirst: ${detected.size} boxes, ${kept.size} text regions" }
+        // roughly top to bottom, so the blocks reach the translator in reading order
+        return kept.sortedBy { it.y + it.height / 2f }
+    }
+
+    /** The part of [box] (0..1) that lies inside [container]. */
+    private fun insideFraction(box: BubbleDetector.Box, container: BubbleDetector.Box): Float {
+        val area = box.width * box.height
+        if (area <= 0f) return 0f
+        val ix = min(box.x + box.width, container.x + container.width) - max(box.x, container.x)
+        val iy = min(box.y + box.height, container.y + container.height) - max(box.y, container.y)
+        return if (ix > 0f && iy > 0f) ix * iy / area else 0f
+    }
+
+    /**
+     * The detector and ML Kit only say where the bubbles are, how big and how many. 1) ML Kit on every region
+     * at the same time. 2) Its boxes go through the usual merge. 3) A region where ML Kit found nothing keeps
+     * the detector box. 4) Paddle reads the text of every block, then expand, resolve collisions and clean.
+     */
+    private suspend fun extractBubbleFirst(
+        bitmap: Bitmap,
+        regions: List<BubbleDetector.Box>,
+        paddingFactor: Float,
+        filterOptions: PageFilterOptions?,
+    ): MutableList<TranslationBlock> {
+        val imgW = bitmap.width.toFloat()
+        val imgH = bitmap.height.toFloat()
+
+        // 1) ML Kit in parallel on the cropped regions (the result keeps the order of [regions])
+        val semaphore = Semaphore(permits = workerPermits)
+        val reads = coroutineScope {
+            regions.map { region ->
+                async(Dispatchers.Default) {
+                    semaphore.withPermit { RegionRead(region, mlKitOnRegion(bitmap, region, filterOptions)) }
+                }
+            }.awaitAll()
+        }
+
+        // 2) the boxes of ML Kit through the existing merge (no expanding yet, text is read after this)
+        val mlBoxes = deduplicateTileBoxes(reads.flatMap { it.mlBoxes })
+        val mergedMlBlocks: List<TranslationBlock> = if (mlBoxes.isEmpty()) {
+            emptyList()
+        } else {
+            TextBlockMerger.merge(
+                blocks = mlBoxes.map { it.toBlock() },
+                imgWidth = imgW,
+                imgHeight = imgH,
+                collisionPaddingFactor = paddingFactor,
+                isHybrid = true,
+                expandBlocksEnabled = false,
+                resolveCollisionsEnabled = false,
+            )
+        }
+
+        // 3) regions where ML Kit found nothing: the detector box is the block
+        val symWidth = medianOrDefault(mlBoxes.map { it.symWidth })
+        val symHeight = medianOrDefault(mlBoxes.map { it.symHeight })
+        val detectorBlocks = reads.filter { it.mlBoxes.isEmpty() }.map { read ->
+            TranslationBlock(
+                text = "",
+                x = read.region.x,
+                y = read.region.y,
+                width = read.region.width,
+                height = read.region.height,
+                symWidth = symWidth,
+                symHeight = symHeight,
+                angle = 0f,
+            )
+        }
+        logcat(LogPriority.DEBUG) {
+            "[Perf] BubbleFirst: ${mergedMlBlocks.size} blocks from ML Kit, ${detectorBlocks.size} from the detector"
+        }
+
+        val geometry = mergedMlBlocks + detectorBlocks
+        if (geometry.isEmpty()) return mutableListOf()
+
+        // 4) Paddle reads, then the final cleaning
+        return recognizeAndClean(bitmap, geometry, paddingFactor, filterOptions)
+    }
+
+    /**
+     * Paddle reads the text of every block (the geometry of the block decides the crop), then the blocks are
+     * expanded, their collisions resolved and the text cleaned. If reading fails, the text the blocks
+     * already carry is cleaned and used instead.
+     */
+    private suspend fun recognizeAndClean(
+        bitmap: Bitmap,
+        geometry: List<TranslationBlock>,
+        paddingFactor: Float,
+        filterOptions: PageFilterOptions?,
+    ): MutableList<TranslationBlock> {
+        val recognized: MutableList<TranslationBlock> = try {
+            withDirectRecognizer { recognize ->
+                val semaphore = Semaphore(permits = workerPermits)
+                coroutineScope {
+                    geometry.mapIndexed { idx, block ->
+                        async(Dispatchers.Default) {
+                            semaphore.withPermit {
+                                val overlapping = geometry.filterIndexed { otherIdx, other ->
+                                    otherIdx != idx && blocksOverlap(block, other)
+                                }
+                                val text = recognizeBlockCropWithOverlapReOcr(
+                                    bitmap = bitmap,
+                                    block = block,
+                                    overlappingBlocks = overlapping,
+                                    recognizeCropBitmap = recognize,
+                                )
+                                TextBlockMerger.cleanAndFilterText(text, filterOptions)
+                                    ?.let { idx to block.copy(text = it) }
+                            }
+                        }
+                    }.awaitAll()
+                        .filterNotNull()
+                        .sortedBy { it.first }
+                        .map { it.second }
+                        .toMutableList()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to the text of the blocks" }
+            TextBlockMerger.filterBlocks(geometry, filterOptions).toMutableList()
+        }
+        if (recognized.isEmpty()) return mutableListOf()
+
+        val expanded = TextBlockMerger.expandBlocks(
+            blocks = recognized,
+            imgWidth = bitmap.width.toFloat(),
+            imgHeight = bitmap.height.toFloat(),
+            collisionPaddingFactor = paddingFactor,
+        )
+        TextBlockMerger.resolveCollisions(
+            blocks = expanded,
+            imgWidth = bitmap.width.toFloat(),
+            imgHeight = bitmap.height.toFloat(),
+        )
+        // تنظيف نهائي بعد التعرف والتوسيع وحل التصادمات
+        return TextBlockMerger.filterBlocks(expanded, filterOptions).toMutableList()
+    }
+
+    /** ML Kit on the crop of one detector box. Only the boxes are used, not its text. Page pixels; empty if none. */
+    private suspend fun mlKitOnRegion(
+        bitmap: Bitmap,
+        region: BubbleDetector.Box,
+        filterOptions: PageFilterOptions?,
+    ): List<OcrBox> {
+        if (mlKit == null) return emptyList()
+        val startX = max(0, (region.x - REGION_PAD_PX).roundToInt())
+        val startY = max(0, (region.y - REGION_PAD_PX).roundToInt())
+        val endX = min(bitmap.width, (region.x + region.width + REGION_PAD_PX).roundToInt())
+        val endY = min(bitmap.height, (region.y + region.height + REGION_PAD_PX).roundToInt())
+        val cropW = endX - startX
+        val cropH = endY - startY
+        if (cropW < ML_KIT_MIN_SIDE || cropH < ML_KIT_MIN_SIDE) return emptyList()
+
+        var crop: Bitmap? = null
+        return try {
+            crop = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
+            val boxes = runMlKitOnBitmap(crop).map { it.copy(x = it.x + startX, y = it.y + startY) }
+            // the padding can bring in the text of a neighbour: keep only boxes whose centre is in the region
+            val inside = boxes.filter {
+                val cx = it.x + it.width / 2f
+                val cy = it.y + it.height / 2f
+                cx >= region.x && cx <= region.x + region.width && cy >= region.y && cy <= region.y + region.height
+            }
+            TextBlockMerger.filterBoxes(inside, filterOptions)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "ML Kit failed on a bubble crop" }
+            emptyList()
+        } finally {
+            if (crop != null && crop !== bitmap && !crop.isRecycled) crop.recycle()
+        }
+    }
+
+    /** Gives [block] the same crop reader that the old hybrid path uses, and closes it afterwards. */
+    private suspend fun <T> withDirectRecognizer(block: suspend (suspend (Bitmap) -> String) -> T): T {
+        val activeSession = session
+        val ctx = context
+        return when {
+            activeSession != null -> block { crop -> activeSession.recognizeHybridCropDirect(crop) }
+            ctx != null -> HybridTextRecognizer(ctx, recognizerLanguage).use { recognizer ->
+                block { crop -> recognizer.recognizeDirect(crop) }
+            }
+            else -> block { crop ->
+                paddleBoxes(InputImage.fromBitmap(crop, 0)).joinToString("\n") { it.text.trim() }
+            }
+        }
     }
 
     /**
@@ -655,6 +824,12 @@ class PageTextExtractor(
 
         /** A box counts as inside a detected bubble when this part of its area is inside it. */
         private const val TEXT_INSIDE_FRACTION = 0.5f
+        /** Bubble-first path: margin around a detector box before ML Kit reads it, and the smallest crop it gets. */
+        private const val REGION_PAD_PX = 8f
+        private const val ML_KIT_MIN_SIDE = 32
+
+        /** A detector box that lies this much inside a better box of another class is the same lettering. */
+        private const val REGION_DUPLICATE_INSIDE = 0.8f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
