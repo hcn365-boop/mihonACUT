@@ -284,6 +284,9 @@ class PageTextExtractor(
             if (box.classId == BubbleDetector.CLASS_BUBBLE) continue
             if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !config.bubbleFreeText) continue
             if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
+            // ML Kit already read the text of this bubble: its box lies inside the detected one. The detected box
+            // is usually much bigger than the text, so how much of it is covered says nothing in that case.
+            if (hasTextInside(box, existing)) continue
             if (touchesMultipleBoxes(box, existing)) continue
             if (coveredFraction(box, existing) >= config.bubbleCoveredFraction) continue
             if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
@@ -303,6 +306,18 @@ class PageTextExtractor(
                 symHeight = symHeight,
             )
         }
+    }
+
+    /** true when a box of [boxes] lies mostly (at least [TEXT_INSIDE_FRACTION] of its area) inside [box]. */
+    private fun hasTextInside(box: BubbleDetector.Box, boxes: List<OcrBox>): Boolean {
+        for (other in boxes) {
+            val area = other.width * other.height
+            if (area <= 0f) continue
+            val ix = min(box.x + box.width, other.x + other.width) - max(box.x, other.x)
+            val iy = min(box.y + box.height, other.y + other.height) - max(box.y, other.y)
+            if (ix > 0f && iy > 0f && ix * iy / area >= TEXT_INSIDE_FRACTION) return true
+        }
+        return false
     }
 
     private fun touchesMultipleBoxes(
@@ -637,6 +652,9 @@ class PageTextExtractor(
         const val DEFAULT_SYMBOL = 15f
 
         private const val MIN_BOX_PX = 6f
+
+        /** A box counts as inside a detected bubble when this part of its area is inside it. */
+        private const val TEXT_INSIDE_FRACTION = 0.5f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
