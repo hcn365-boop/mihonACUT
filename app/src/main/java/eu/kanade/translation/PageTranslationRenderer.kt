@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -23,7 +24,7 @@ import kotlin.math.roundToInt
  * 1. the text size is limited so the longest word fits the width of the box;
  * 2. if that makes the text smaller than the smallest readable size, the side padding of the box is removed;
  * 3. if that is not enough, the box becomes wider, within clear limits (the maximum, the edges of the page and
- *    the neighbouring boxes), and the white area that hides the original text grows with it.
+ *    the neighbouring boxes).
  * Nothing of this is used when the translation language is written without spaces ([targetLanguage]).
  */
 class WordFitOptions(
@@ -61,12 +62,26 @@ object PageTranslationRenderer {
 
     /** A box turned by up to this many degrees still counts as straight. */
     private const val GROW_MAX_ANGLE = 5f
-    private const val BUBBLE_COLOR = Color.WHITE
+    private const val STRIP_COLOR = Color.WHITE
 
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
     private const val VERTICAL_ANGLE = 85f
 
+    /** Exact fit around each line's text with no extra padding or rounded corners. */
+    private const val STRIP_PAD_X = 0f
+    private const val STRIP_PAD_Y = 0f
+    private const val STRIP_RADIUS = 0f
+
     private val whitespace = Regex("\\s+")
+
+    private class PreparedBlock(
+        val left: Float,
+        val top: Float,
+        val width: Float,
+        val height: Float,
+        val angle: Float,
+        val layout: StaticLayout,
+    )
 
     /**
      * @param inPlace draw on [source] itself when it is a mutable ARGB_8888 bitmap, which saves a copy of the
@@ -93,59 +108,37 @@ object PageTranslationRenderer {
         val validBlocks = page.blocks.filter { it.translation.isNotBlank() }
         if (validBlocks.isEmpty()) return output
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = BUBBLE_COLOR
+            color = STRIP_COLOR
         }
 
         val placed = placeBlocks(validBlocks, scale, output.width.toFloat(), typeface, boldText, wordFit)
-
-        for (item in placed) {
-            eraseOriginalText(output, canvas, item.block, scale, fillPaint)
+        val prepared = placed.mapNotNull {
+            prepareBlock(it, scale, canvas.width.toFloat(), canvas.height.toFloat(), typeface, boldText)
         }
 
-        for (item in placed) {
-            drawTranslatedText(canvas, item, scale, typeface, boldText)
+        for (item in prepared) {
+            drawLineStrips(canvas, item, stripPaint)
+        }
+
+        for (item in prepared) {
+            drawPreparedText(canvas, item)
         }
 
         return output
     }
 
-    private fun eraseOriginalText(
-        bitmap: Bitmap,
-        canvas: Canvas,
-        block: TranslationBlock,
-        scale: Float,
-        fillPaint: Paint,
-    ) {
-        val metrics = calculateBoxCoordinates(bitmap, block, scale)
-        if (metrics.width < MIN_BOX_PX || metrics.height < MIN_BOX_PX) return
-
-        val rect = RectF(metrics.left, metrics.top, metrics.right, metrics.bottom)
-        val radius = min(metrics.width, metrics.height) * 0.48f
-
-        val hasRotation = abs(block.angle) > 0f && abs(block.angle) <= VERTICAL_ANGLE
-        if (hasRotation) {
-            canvas.save()
-            canvas.rotate(block.angle, rect.centerX(), rect.centerY())
-            canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            canvas.restore()
-        } else {
-            canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        }
-    }
-
-    private fun drawTranslatedText(
-        canvas: Canvas,
+    private fun prepareBlock(
         placed: Placed,
         scale: Float,
+        maxCanvasW: Float,
+        maxCanvasH: Float,
         typeface: Typeface,
         boldText: Boolean,
-    ) {
+    ): PreparedBlock? {
         val block = placed.block
-        val maxCanvasW = canvas.width.toFloat()
-        val maxCanvasH = canvas.height.toFloat()
-        if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return
+        if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return null
 
         val paddingX = block.width * scale * placed.paddingX
         val paddingY = block.height * scale * 0.03f
@@ -165,7 +158,7 @@ object PageTranslationRenderer {
 
         val width = right - left
         val height = bottom - top
-        if (width < MIN_BOX_PX || height < MIN_BOX_PX) return
+        if (width < MIN_BOX_PX || height < MIN_BOX_PX) return null
 
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             this.typeface = typeface
@@ -174,10 +167,68 @@ object PageTranslationRenderer {
         }
 
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), placed.maxNoBreakSize)
+        val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
+
+        return PreparedBlock(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            angle = angle,
+            layout = layout,
+        )
+    }
+
+    private fun drawLineStrips(
+        canvas: Canvas,
+        item: PreparedBlock,
+        stripPaint: Paint,
+    ) {
+        val layout = item.layout
+        val paint = layout.paint
+        val stripRect = RectF()
+        val textBounds = Rect()
 
         canvas.save()
-        canvas.translate(left + width / 2f, top + height / 2f)
-        if (abs(block.angle) <= VERTICAL_ANGLE) canvas.rotate(block.angle)
+        canvas.translate(item.left + item.width / 2f, item.top + item.height / 2f)
+        if (item.angle != 0f) canvas.rotate(item.angle)
+        canvas.translate(-layout.width / 2f, -layout.height / 2f)
+
+        for (lineIdx in 0 until layout.lineCount) {
+            val lineStart = layout.getLineStart(lineIdx)
+            val lineEnd = layout.getLineEnd(lineIdx)
+            val lineText = layout.text.subSequence(lineStart, lineEnd).toString()
+            if (lineText.isBlank()) continue
+
+            val trimmed = lineText.trim()
+            val lineLeft = min(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
+            val lineRight = max(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
+            val baseline = layout.getLineBaseline(lineIdx).toFloat()
+
+            paint.getTextBounds(trimmed, 0, trimmed.length, textBounds)
+            val top = baseline + textBounds.top
+            val bottom = baseline + textBounds.bottom
+
+            stripRect.set(
+                lineLeft - STRIP_PAD_X,
+                top - STRIP_PAD_Y,
+                lineRight + STRIP_PAD_X,
+                bottom + STRIP_PAD_Y,
+            )
+            canvas.drawRoundRect(stripRect, STRIP_RADIUS, STRIP_RADIUS, stripPaint)
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawPreparedText(
+        canvas: Canvas,
+        item: PreparedBlock,
+    ) {
+        val layout = item.layout
+        canvas.save()
+        canvas.translate(item.left + item.width / 2f, item.top + item.height / 2f)
+        if (item.angle != 0f) canvas.rotate(item.angle)
         canvas.translate(-layout.width / 2f, -layout.height / 2f)
         layout.draw(canvas)
         canvas.restore()
@@ -324,27 +375,6 @@ object PageTranslationRenderer {
             i += Character.charCount(cp)
         }
         return false
-    }
-
-    private data class BoxMetrics(
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float,
-        val width: Float,
-        val height: Float,
-    )
-
-    private fun calculateBoxCoordinates(bitmap: Bitmap, block: TranslationBlock, scale: Float): BoxMetrics {
-        val padX = block.symWidth * 1.6f
-        val padY = block.symHeight * 1.2f
-        val left = max((block.x - padX / 2f) * scale, 0f)
-        val top = max((block.y - padY / 2f) * scale, 0f)
-        val right = min((block.x + block.width + padX / 2f) * scale, bitmap.width.toFloat())
-        val bottom = min((block.y + block.height + padY / 2f) * scale, bitmap.height.toFloat())
-        val width = max(0f, right - left)
-        val height = max(0f, bottom - top)
-        return BoxMetrics(left, top, right, bottom, width, height)
     }
 
     private fun fitText(
