@@ -159,20 +159,45 @@ class PageTextExtractor(
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
-                    // 4) Paddle على الصناديق (ML Kit + صناديق الـ detector)
-                    val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
-                        bitmap = bitmap,
-                        mlBoxes = mlBoxesForMerge + detectorBoxes,
-                    )
-                    if (paddleRefinedBoxes.isEmpty()) return null
+                    // 4) Paddle على الصناديق، كل مجموعة على حدة حتى لا تُكبَّر صناديق الـ detector
+                    val refinedMl: List<OcrBox> = if (mlBoxesForMerge.isEmpty()) {
+                        emptyList()
+                    } else {
+                        extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = mlBoxesForMerge)
+                    }
+                    val refinedDetector: List<OcrBox> = if (detectorBoxes.isEmpty()) {
+                        emptyList()
+                    } else {
+                        extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = detectorBoxes)
+                    }
+                    if (refinedMl.isEmpty() && refinedDetector.isEmpty()) return null
 
-                    val mergedPaddleBlocks = TextBlockMerger.merge(
-                        blocks = paddleRefinedBoxes.map { it.toBlock() },
+                    val mergedPaddleBlocks = ArrayList<TranslationBlock>()
+                    if (refinedMl.isNotEmpty()) {
+                        mergedPaddleBlocks += TextBlockMerger.merge(
+                            blocks = refinedMl.map { it.toBlock() },
+                            imgWidth = bitmap.width.toFloat(),
+                            imgHeight = bitmap.height.toFloat(),
+                            collisionPaddingFactor = paddingFactor,
+                            isHybrid = true,
+                            resolveCollisionsEnabled = false,
+                        )
+                    }
+                    if (refinedDetector.isNotEmpty()) {
+                        // عامل 1 = بدون تكبير
+                        mergedPaddleBlocks += TextBlockMerger.merge(
+                            blocks = refinedDetector.map { it.toBlock() },
+                            imgWidth = bitmap.width.toFloat(),
+                            imgHeight = bitmap.height.toFloat(),
+                            collisionPaddingFactor = 1f,
+                            isHybrid = true,
+                            resolveCollisionsEnabled = false,
+                        )
+                    }
+                    TextBlockMerger.resolveCollisions(
+                        blocks = mergedPaddleBlocks,
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
-                        collisionPaddingFactor = paddingFactor,
-                        isHybrid = true,
-                        resolveCollisionsEnabled = true,
                     )
                     // 5) تنظيف نهائي بعد Paddle
                     page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
@@ -189,11 +214,13 @@ class PageTextExtractor(
                     isHybrid = isHybridMode,
                     expandBlocksEnabled = false,
                     resolveCollisionsEnabled = false,
-                ) + detectorBoxes.map { it.toBlock() }
-                if (mergedMlBlocks.isEmpty()) return null
+                )
+                val detectorBlocks = detectorBoxes.map { it.toBlock() }
+                if (mergedMlBlocks.isEmpty() && detectorBlocks.isEmpty()) return null
 
-                // Paddle يقرأ نص كل كتلة ثم توسيع وحل تصادمات وتنظيف نهائي
-                page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, paddingFactor, filterOptions)
+                // Paddle يقرأ نص كل كتلة، ثم التوسيع لكتل ML Kit فقط (كتل الـ detector تبقى بحجمها)،
+                // ثم حل التصادمات والتنظيف النهائي
+                page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, detectorBlocks, paddingFactor, filterOptions)
             }
         }
 
@@ -253,17 +280,20 @@ class PageTextExtractor(
     }
 
     /**
-     * Paddle reads the text of every block (the geometry of the block decides the crop), then the blocks are
-     * expanded, their collisions resolved and the text cleaned. If reading fails, the text the blocks
-     * already carry is cleaned and used instead.
+     * Paddle reads the text of every block (the geometry of the block decides the crop). Then only the
+     * [expandable] blocks (those of ML Kit) are expanded; the [fixed] blocks (the detector boxes) keep their
+     * size. Collisions are resolved over all of them and the text is cleaned. If reading fails, the text the
+     * blocks already carry is cleaned and used instead.
      */
     private suspend fun recognizeAndClean(
         bitmap: Bitmap,
-        geometry: List<TranslationBlock>,
+        expandable: List<TranslationBlock>,
+        fixed: List<TranslationBlock>,
         paddingFactor: Float,
         filterOptions: PageFilterOptions?,
     ): MutableList<TranslationBlock> {
-        val recognized: MutableList<TranslationBlock> = try {
+        val geometry = expandable + fixed
+        val recognized: List<Pair<Int, TranslationBlock>> = try {
             withDirectRecognizer { recognize ->
                 val semaphore = Semaphore(permits = workerPermits)
                 coroutineScope {
@@ -283,34 +313,39 @@ class PageTextExtractor(
                                     ?.let { idx to block.copy(text = it) }
                             }
                         }
-                    }.awaitAll()
-                        .filterNotNull()
-                        .sortedBy { it.first }
-                        .map { it.second }
-                        .toMutableList()
+                    }.awaitAll().filterNotNull()
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Hybrid OCR recognition failed, falling back to the text of the blocks" }
-            TextBlockMerger.filterBlocks(geometry, filterOptions).toMutableList()
+            geometry.mapIndexedNotNull { idx, block ->
+                TextBlockMerger.filterBlocks(listOf(block), filterOptions).firstOrNull()?.let { idx to it }
+            }
         }
         if (recognized.isEmpty()) return mutableListOf()
 
+        val imgW = bitmap.width.toFloat()
+        val imgH = bitmap.height.toFloat()
+        val sorted = recognized.sortedBy { it.first }
+        // the expansion is only for ML Kit blocks; a factor of 1 for the others only cleans their text
         val expanded = TextBlockMerger.expandBlocks(
-            blocks = recognized,
-            imgWidth = bitmap.width.toFloat(),
-            imgHeight = bitmap.height.toFloat(),
+            blocks = sorted.filter { it.first < expandable.size }.map { it.second },
+            imgWidth = imgW,
+            imgHeight = imgH,
             collisionPaddingFactor = paddingFactor,
         )
-        TextBlockMerger.resolveCollisions(
-            blocks = expanded,
-            imgWidth = bitmap.width.toFloat(),
-            imgHeight = bitmap.height.toFloat(),
+        val kept = TextBlockMerger.expandBlocks(
+            blocks = sorted.filter { it.first >= expandable.size }.map { it.second },
+            imgWidth = imgW,
+            imgHeight = imgH,
+            collisionPaddingFactor = 1f,
         )
+        val all = (expanded + kept).toMutableList()
+        TextBlockMerger.resolveCollisions(blocks = all, imgWidth = imgW, imgHeight = imgH)
         // تنظيف نهائي بعد التعرف والتوسيع وحل التصادمات
-        return TextBlockMerger.filterBlocks(expanded, filterOptions).toMutableList()
+        return TextBlockMerger.filterBlocks(all, filterOptions).toMutableList()
     }
 
     /** ML Kit on the crop of one detector box. Only the boxes are used, not its text. Page pixels; empty if none. */
