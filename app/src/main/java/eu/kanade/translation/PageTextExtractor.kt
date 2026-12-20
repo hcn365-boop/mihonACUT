@@ -135,11 +135,23 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 1) ML Kit والـ BubbleDetector على الصفحة كاملة بالتوازي (ML Kit خفيف، والـ detector قد يفوّت فقاعات)
+                // 1) ML Kit والـ BubbleDetector على الصفحة كاملة بالتوازي
+                //    (ML Kit خفيف، والـ detector قد يفوّت فقاعات).
+                //    مع إعداد "الـ detector أولًا": لا يُشغَّل ML Kit على الصفحة كاملة،
+                //    وتُقرأ قصّات مناطق الـ detector فقط
+                val bubbleFirst = AiConfig.translation?.bubbleFirst == true
                 val (mlBoxes, regions) = coroutineScope {
-                    val fullPage = async { extractMlKitBoxesWithFilter(bitmap) }
                     val detector = async { detectTextRegions(bitmap).orEmpty() }
-                    fullPage.await() to detector.await()
+                    if (bubbleFirst) {
+                        val found = detector.await()
+                        // لا نموذج، أو الـ detector مطفأ، أو لم يجد شيئًا في الصفحة: تُقرأ الصفحة كاملة كما كانت
+                        // حتى لا يضيع نص
+                        val fullPage = if (found.isEmpty()) extractMlKitBoxesWithFilter(bitmap) else emptyList()
+                        fullPage to found
+                    } else {
+                        val fullPage = async { extractMlKitBoxesWithFilter(bitmap) }
+                        fullPage.await() to detector.await()
+                    }
                 }
                 // 2) تنظيف أولي لصناديق ML Kit
                 val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
@@ -153,7 +165,8 @@ class PageTextExtractor(
 
                 // 3.5) منطقة detector تغطي صندوق ML Kit واحدًا فقط وتحتويه بالكامل (من الصفحة أو من القصّة):
                 //      نستخدم صندوق الـ detector مباشرة بدل صندوق ML Kit
-                val snapped = snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions)
+                val fullCover = AiConfig.translation?.bubbleFullCoverFraction ?: DEFAULT_FULL_COVER_FRACTION
+                val snapped = snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions, fullCover)
                 val mlBoxesForMerge = snapped.mlKitBoxes
                 val detectorBoxes = missed.detectorBoxes + snapped.detectorBoxes
 
@@ -455,11 +468,15 @@ class PageTextExtractor(
     }
 
     /**
-     * A detector region that touches exactly one ML Kit box and holds it whole (at least [FULL_COVER_FRACTION] of
+     * A detector region that touches exactly one ML Kit box and holds it whole (at least [fullCover] of
      * the box inside) is the bubble itself: its box replaces the ML Kit box (the text size and angle of ML Kit
      * stay). Regions that touch two or more ML Kit boxes, or cut the box, leave the ML Kit boxes for the merge.
      */
-    private fun snapToDetectorBoxes(mlBoxes: List<OcrBox>, regions: List<BubbleDetector.Box>): SnapResult {
+    private fun snapToDetectorBoxes(
+        mlBoxes: List<OcrBox>,
+        regions: List<BubbleDetector.Box>,
+        fullCover: Float,
+    ): SnapResult {
         if (mlBoxes.isEmpty() || regions.isEmpty()) return SnapResult(mlBoxes, emptyList())
 
         val taken = HashSet<OcrBox>()
@@ -469,7 +486,7 @@ class PageTextExtractor(
             if (touching.size != 1) continue
             val only = touching[0]
             if (only in taken) continue
-            if (boxInsideRegionFraction(only, region) < FULL_COVER_FRACTION) continue
+            if (boxInsideRegionFraction(only, region) < fullCover) continue
             taken.add(only)
             replacements.add(
                 OcrBox(
@@ -855,8 +872,9 @@ class PageTextExtractor(
         /** A detector box that lies this much inside a better box of another class is the same lettering. */
         private const val REGION_DUPLICATE_INSIDE = 0.8f
 
-        /** A detector region holds an ML Kit box whole when at least this part of the box is inside it. */
-        private const val FULL_COVER_FRACTION = 0.7f
+        /** The usual part of an ML Kit box that must be inside a detector region for the region to replace it. */
+        private const val DEFAULT_FULL_COVER_FRACTION = 0.7f
+
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
