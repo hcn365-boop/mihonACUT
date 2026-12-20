@@ -66,17 +66,19 @@ object PageTranslationRenderer {
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
     private const val VERTICAL_ANGLE = 85f
 
-    /** Optional small trim/padding around the fitted text box after shrinking from all 4 sides. */
+    /** Small trim/padding around the fitted text box after shrinking from all 4 sides. */
     private const val BUBBLE_TRIM_PAD_X = 2f
     private const val BUBBLE_TRIM_PAD_Y = 2f
 
+    /** Safety margin added around raw ML Kit bounds so no glyph edge is exposed. */
+    private const val MLKIT_COVER_PAD_X_FRACTION = 0.35f
+    private const val MLKIT_COVER_PAD_Y_FRACTION = 0.25f
+
     /**
-     * Minimum bubble size relative to the detected block so original lettering is never exposed.
-     * Even after shrinking from all 4 sides, the bubble cannot go below these fractions.
+     * When a detector region covers the block, keep at least this fraction of its height/width
+     * while still allowing trimming of unused margins.
      */
-    private const val MIN_BUBBLE_WIDTH_FRACTION = 0.65f
-    private const val MIN_BUBBLE_HEIGHT_FRACTION = 0.72f
-    private const val MIN_BUBBLE_SYMBOL_PAD = 1.15f
+    private const val DETECTOR_MIN_COVER_FRACTION = 0.85f
 
     private val whitespace = Regex("\\s+")
 
@@ -86,6 +88,7 @@ object PageTranslationRenderer {
         val angle: Float,
         val layout: StaticLayout,
         val trimmedRect: RectF,
+        val protectedRectWorld: RectF?,
     )
 
     fun render(
@@ -125,10 +128,12 @@ object PageTranslationRenderer {
             )
         }
 
+        // 1. رسم الصندوق الأبيض المتّحد مع حدود ML Kit / BubbleDetector لحماية الجهات الأربع
         for (item in prepared) {
             drawTrimmedBubble(canvas, item, fillPaint)
         }
 
+        // 2. رسم النص المترجم فوق الفقاعة
         for (item in prepared) {
             drawTranslatedText(canvas, item)
         }
@@ -194,7 +199,7 @@ object PageTranslationRenderer {
         val halfLayoutW = layout.width / 2f
         val halfLayoutH = layout.height / 2f
 
-        val textRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
+        val trimmedRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
             val rectLeft = (-halfLayoutW + minLineLeft - BUBBLE_TRIM_PAD_X).coerceAtLeast(-halfLayoutW)
             val rectRight = (-halfLayoutW + maxLineRight + BUBBLE_TRIM_PAD_X).coerceAtMost(halfLayoutW)
             val rectTop = (-halfLayoutH - BUBBLE_TRIM_PAD_Y).coerceAtLeast(-halfLayoutH)
@@ -204,28 +209,31 @@ object PageTranslationRenderer {
             RectF(-halfLayoutW, -halfLayoutH, halfLayoutW, halfLayoutH)
         }
 
-        // الحد الأدنى لحجم الفقاعة لضمان تغطية النص الأصلي حتى بعد التقليص من الجهات الأربع
-        val sourceCoverageFactor = if (block.text.isNotBlank()) 1f else 0.85f
-        val minCoverW = max(
-            width * MIN_BUBBLE_WIDTH_FRACTION * sourceCoverageFactor,
-            min(width, max(block.symWidth * scale * MIN_BUBBLE_SYMBOL_PAD, MIN_BOX_PX)),
-        )
-        val minCoverH = max(
-            height * MIN_BUBBLE_HEIGHT_FRACTION * sourceCoverageFactor,
-            min(height, max(block.symHeight * scale * MIN_BUBBLE_SYMBOL_PAD, MIN_BOX_PX)),
-        )
+        val protectedBounds = BlockBoundsRegistry.get(block)
+        val protectedWorldRect = protectedBounds?.let { bounds ->
+            val raw = bounds.rect
+            val padX = if (bounds.fromDetector) {
+                raw.width() * (1f - DETECTOR_MIN_COVER_FRACTION) * -0.5f
+            } else {
+                bounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
+            }
+            val padY = if (bounds.fromDetector) {
+                raw.height() * (1f - DETECTOR_MIN_COVER_FRACTION) * -0.5f
+            } else {
+                bounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
+            }
 
-        val currentW = textRect.width()
-        val currentH = textRect.height()
-        val targetW = max(currentW, min(width, minCoverW))
-        val targetH = max(currentH, min(height, minCoverH))
+            val l = max(0f, (raw.left - padX) * scale)
+            val t = max(0f, (raw.top - padY) * scale)
+            val r = min(maxCanvasW, (raw.right + padX) * scale)
+            val b = min(maxCanvasH, (raw.bottom + padY) * scale)
 
-        val trimmedRect = RectF(
-            textRect.centerX() - targetW / 2f,
-            textRect.centerY() - targetH / 2f,
-            textRect.centerX() + targetW / 2f,
-            textRect.centerY() + targetH / 2f,
-        )
+            if (r - l >= MIN_BOX_PX && b - t >= MIN_BOX_PX) {
+                RectF(l, t, r, b)
+            } else {
+                null
+            }
+        }
 
         return PreparedBlock(
             centerX = left + width / 2f,
@@ -233,6 +241,7 @@ object PageTranslationRenderer {
             angle = angle,
             layout = layout,
             trimmedRect = trimmedRect,
+            protectedRectWorld = protectedWorldRect,
         )
     }
 
@@ -241,6 +250,12 @@ object PageTranslationRenderer {
         item: PreparedBlock,
         fillPaint: Paint,
     ) {
+        // 1. غطاء الحد الأدنى المعتمد على ML Kit / BubbleDetector لضمان عدم كشف الحروف الأصلية
+        item.protectedRectWorld?.let { rawCover ->
+            canvas.drawRect(rawCover, fillPaint)
+        }
+
+        // 2. الصندوق المُقلّص حول النص المترجم (يغطي أي توسّع للنص خارج الحدود الأصلية)
         canvas.save()
         canvas.translate(item.centerX, item.centerY)
         if (item.angle != 0f) canvas.rotate(item.angle)
@@ -325,7 +340,9 @@ object PageTranslationRenderer {
                         }
                         val newLeft = rects[index].left - left
                         val newWidth = boxWidth + left + right
-                        block = source.copy(x = newLeft / scale, width = newWidth / scale)
+                        val grown = source.copy(x = newLeft / scale, width = newWidth / scale)
+                        BlockBoundsRegistry.transfer(source, grown)
+                        block = grown
                         rects[index] = RectF(newLeft, rects[index].top, newLeft + newWidth, rects[index].bottom)
                         textWidth = newWidth
                     }
