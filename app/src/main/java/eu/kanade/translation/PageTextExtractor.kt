@@ -856,7 +856,7 @@ class PageTextExtractor(
         private const val REGION_DUPLICATE_INSIDE = 0.8f
 
         /** A detector region holds an ML Kit box whole when at least this part of the box is inside it. */
-        private const val FULL_COVER_FRACTION = 0.9f
+        private const val FULL_COVER_FRACTION = 0.7f
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
