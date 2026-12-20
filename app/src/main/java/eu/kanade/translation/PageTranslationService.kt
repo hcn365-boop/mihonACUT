@@ -194,7 +194,12 @@ object PageTranslationService {
             return Prepared.Ready(null)
         }
 
-        val ocrName = "${imageHash}_${TranslationStore.key(effectiveInitialSettings.from.name, ocrMode.name)}"
+        // The text found on a page is saved after the boxes were merged, so a change of the merge settings
+        // gives pages a new name (the usual settings keep the usual name, and the pages already read).
+        val mergeSignature = AiConfig.translation?.merge?.signature.orEmpty()
+        val ocrKeyParts = listOf(effectiveInitialSettings.from.name, ocrMode.name) +
+            listOfNotNull(mergeSignature.takeIf { it.isNotEmpty() })
+        val ocrName = "${imageHash}_${TranslationStore.key(*ocrKeyParts.toTypedArray())}"
 
         // ربط مفتاح الكاش صراحةً بلغة الهدف (Target Language) لضمان عدم تداخل الترجمات القديمة عند تغيير اللغة
         val targetLangCode = effectiveInitialSettings.to.name
