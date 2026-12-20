@@ -51,6 +51,10 @@ class TranslationConfig(
     val bubbleFreeText: Boolean = true,
     /** Detected lettering counts as already read when ML Kit's boxes cover this part of it (0..1). */
     val bubbleCoveredFraction: Float = 0.35f,
+    /** The bubble detector comes first: ML Kit does not read the whole page, only the detected regions. */
+    val bubbleFirst: Boolean = false,
+    /** A detector region replaces a single ML Kit box when this part of the box lies inside it (0..1). */
+    val bubbleFullCoverFraction: Float = 0.7f,
     /** A word of the translation is never cut across lines (see [WordFitOptions]). */
     val wordFit: Boolean = true,
     /** The smallest text size before the box is widened, as a part of the size of the original characters. */
@@ -60,6 +64,23 @@ class TranslationConfig(
     /** How strongly boxes of text close to each other are joined into one bubble. */
     val merge: MergeOptions = MergeOptions(),
 ) {
+    /**
+     * Empty when the text-finding settings that change what is read from a page are the usual ones; otherwise part
+     * of the key under which the text of a page is saved (the page is then read again with the new settings).
+     */
+    fun ocrSignature(): String {
+        val bubbles = if (
+            bubbleDetector && bubbleFreeText && !bubbleFirst &&
+            bubbleCoveredFraction == 0.35f && bubbleFullCoverFraction == 0.7f
+        ) {
+            ""
+        } else {
+            "bd${if (bubbleDetector) 1 else 0}${if (bubbleFreeText) 1 else 0}${if (bubbleFirst) 1 else 0}" +
+                "_${(bubbleCoveredFraction * 100).toInt()}_${(bubbleFullCoverFraction * 100).toInt()}"
+        }
+        return listOf(merge.signature, bubbles).filter { it.isNotEmpty() }.joinToString("_")
+    }
+
     fun wordFitOptions() = WordFitOptions(
         enabled = wordFit,
         minSizeFraction = wordFitMinSize,
@@ -434,6 +455,8 @@ object AiConfig {
             bubbleDetector = p.translateBubbleDetector.get(),
             bubbleFreeText = p.translateBubbleFreeText.get(),
             bubbleCoveredFraction = p.translateBubbleCovered.get().coerceIn(5, 95) / 100f,
+            bubbleFirst = p.translateBubbleFirst.get(),
+            bubbleFullCoverFraction = p.translateBubbleFullCover.get().coerceIn(30, 100) / 100f,
             wordFit = p.translateWordFit.get(),
             wordFitMinSize = p.translateWordFitMinSize.get().coerceIn(20, 100) / 100f,
             wordFitMaxExpand = 1f + p.translateWordFitMaxExpand.get().coerceIn(0, 100) / 100f,
