@@ -58,6 +58,15 @@ internal fun OcrAdvancedSection(prefs: AiPrefs) {
             pref = prefs.translateBubbleCovered,
             range = 10..90,
         )
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_ocr_bubble_first),
+            pref = prefs.translateBubbleFirst,
+        )
+        PercentSlider(
+            label = stringResource(MR.strings.ai_ocr_bubble_full_cover),
+            pref = prefs.translateBubbleFullCover,
+            range = 30..100,
+        )
     }
     WordFitSection(prefs)
     MergeSection(prefs)
