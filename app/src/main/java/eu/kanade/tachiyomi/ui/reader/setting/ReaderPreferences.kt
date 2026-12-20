@@ -323,6 +323,16 @@ class ReaderPreferences(
     // Percent of extra width a box may get
     val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 40)
 
+    // How strongly boxes of text that are close to each other are joined into one bubble (per manga too)
+    // Largest gap, in percent of the usual one
+    val translateMergeGap: Preference<Int> = preferenceStore.getInt("pref_translate_merge_gap", 100)
+
+    // How forgiving the alignment test is, in percent of the usual one
+    val translateMergeAlign: Preference<Int> = preferenceStore.getInt("pref_translate_merge_align", 100)
+
+    // Largest difference of angle between two boxes that are joined, in degrees
+    val translateMergeAngle: Preference<Int> = preferenceStore.getInt("pref_translate_merge_angle", 15)
+
     // Hide the translation to see the pages as they are, without turning the translation off (general setting)
     val translateShowOriginal: Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_show_original", false)
