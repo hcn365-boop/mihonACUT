@@ -60,6 +60,7 @@ internal fun OcrAdvancedSection(prefs: AiPrefs) {
         )
     }
     WordFitSection(prefs)
+    MergeSection(prefs)
 }
 
 /** Keeps a word of the translation from being cut across lines. These settings can belong to one manga. */
@@ -124,6 +125,39 @@ internal fun AiDisplaySection(prefs: AiPrefs) {
             pref = prefs.aiProcessingIndicator,
         )
     }
+}
+
+/** How strongly boxes of text that are close to each other are joined into one bubble. */
+@Composable
+private fun MergeSection(prefs: AiPrefs) {
+    Text(
+        text = stringResource(MR.strings.ai_merge_title),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    PercentSlider(
+        label = stringResource(MR.strings.ai_merge_gap),
+        pref = prefs.translateMergeGap,
+        range = 0..300,
+    )
+    PercentSlider(
+        label = stringResource(MR.strings.ai_merge_align),
+        pref = prefs.translateMergeAlign,
+        range = 50..200,
+    )
+    val angle by prefs.translateMergeAngle.collectAsState()
+    SliderItem(
+        label = stringResource(MR.strings.ai_merge_angle),
+        value = angle,
+        valueRange = 0..45,
+        valueString = "$angle°",
+        onChange = { prefs.translateMergeAngle.set(it) },
+    )
+    Text(
+        text = stringResource(MR.strings.ai_merge_note),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
 }
 
 @Composable
