@@ -135,17 +135,11 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 1) ML Kit والـ BubbleDetector على الصفحة كاملة بالتوازي
-                //    (ML Kit خفيف، والـ detector قد يفوّت فقاعات).
-                //    مع إعداد "الـ detector أولًا": لا يُشغَّل ML Kit على الصفحة كاملة،
-                //    وتُقرأ قصّات مناطق الـ detector فقط
                 val bubbleFirst = AiConfig.translation?.bubbleFirst == true
                 val (mlBoxes, regions) = coroutineScope {
                     val detector = async { detectTextRegions(bitmap).orEmpty() }
                     if (bubbleFirst) {
                         val found = detector.await()
-                        // لا نموذج، أو الـ detector مطفأ، أو لم يجد شيئًا في الصفحة: تُقرأ الصفحة كاملة كما كانت
-                        // حتى لا يضيع نص
                         val fullPage = if (found.isEmpty()) extractMlKitBoxesWithFilter(bitmap) else emptyList()
                         fullPage to found
                     } else {
@@ -153,18 +147,13 @@ class PageTextExtractor(
                         fullPage.await() to detector.await()
                     }
                 }
-                // 2) تنظيف أولي لصناديق ML Kit
                 val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
 
-                // 3) مناطق الـ detector التي لم يقرأها ML Kit على الصفحة: ML Kit على القصّة بالتوازي،
-                //    وإن لم يجد شيئًا يبقى صندوق الـ detector نفسه
                 val missed = recoverMissedBoxes(bitmap, cleanedMlBoxes, regions, filterOptions)
                 if (cleanedMlBoxes.isEmpty() && missed.mlKitBoxes.isEmpty() && missed.detectorBoxes.isEmpty()) {
                     return null
                 }
 
-                // 3.5) منطقة detector تغطي صندوق ML Kit واحدًا فقط وتحتويه بالكامل (من الصفحة أو من القصّة):
-                //      نستخدم صندوق الـ detector مباشرة بدل صندوق ML Kit
                 val fullCover = AiConfig.translation?.bubbleFullCoverFraction ?: DEFAULT_FULL_COVER_FRACTION
                 val snapped = snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions, fullCover)
                 val mlBoxesForMerge = snapped.mlKitBoxes
@@ -172,7 +161,6 @@ class PageTextExtractor(
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
-                    // 4) Paddle على الصناديق، كل مجموعة على حدة حتى لا تُكبَّر صناديق الـ detector
                     val refinedMl: List<OcrBox> = if (mlBoxesForMerge.isEmpty()) {
                         emptyList()
                     } else {
@@ -197,7 +185,6 @@ class PageTextExtractor(
                         )
                     }
                     if (refinedDetector.isNotEmpty()) {
-                        // عامل 1 = بدون تكبير
                         mergedPaddleBlocks += TextBlockMerger.merge(
                             blocks = refinedDetector.map { it.toBlock() },
                             imgWidth = bitmap.width.toFloat(),
@@ -212,13 +199,10 @@ class PageTextExtractor(
                         imgWidth = bitmap.width.toFloat(),
                         imgHeight = bitmap.height.toFloat(),
                     )
-                    // 5) تنظيف نهائي بعد Paddle
                     page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
-                // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
-                // صناديق ML Kit المتبقية (الصفحة والقصّات) تمرّ على الدمج، وصناديق الـ detector تُضاف بعده
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxesForMerge.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -231,8 +215,6 @@ class PageTextExtractor(
                 val detectorBlocks = detectorBoxes.map { it.toBlock() }
                 if (mergedMlBlocks.isEmpty() && detectorBlocks.isEmpty()) return null
 
-                // Paddle يقرأ نص كل كتلة، ثم التوسيع لكتل ML Kit فقط (كتل الـ detector تبقى بحجمها)،
-                // ثم حل التصادمات والتنظيف النهائي
                 page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, detectorBlocks, paddingFactor, filterOptions)
             }
         }
@@ -240,17 +222,9 @@ class PageTextExtractor(
         return page.takeIf { it.blocks.isNotEmpty() }
     }
 
-    /** What the full-page ML Kit missed: boxes ML Kit found on the crops, and detector boxes (no text) elsewhere. */
     private class MissedBoxes(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
-
-    /** ML Kit boxes that are still to be merged, and detector boxes that took the place of single ML Kit boxes. */
     private class SnapResult(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
 
-    /**
-     * Runs the bubble detector and keeps the regions that hold lettering.
-     * @return null when the detector is switched off (the old path then runs), otherwise the regions
-     * (empty when it found nothing, has no model file or failed)
-     */
     private suspend fun detectTextRegions(bitmap: Bitmap): List<BubbleDetector.Box>? {
         val config = AiConfig.translation ?: return null
         if (!config.bubbleDetector) return null
@@ -270,7 +244,6 @@ class PageTextExtractor(
             .filter { it.width >= MIN_BOX_PX && it.height >= MIN_BOX_PX }
             .sortedByDescending { it.score }
 
-        // NMS of the detector works per class: drop a box that repeats a better one of another class
         val kept = ArrayList<BubbleDetector.Box>()
         for (box in candidates) {
             val duplicate = kept.any {
@@ -279,11 +252,9 @@ class PageTextExtractor(
             if (!duplicate) kept.add(box)
         }
         logcat(LogPriority.DEBUG) { "[Perf] BubbleFirst: ${detected.size} boxes, ${kept.size} text regions" }
-        // roughly top to bottom, so the blocks reach the translator in reading order
         return kept.sortedBy { it.y + it.height / 2f }
     }
 
-    /** The part of [box] (0..1) that lies inside [container]. */
     private fun insideFraction(box: BubbleDetector.Box, container: BubbleDetector.Box): Float {
         val area = box.width * box.height
         if (area <= 0f) return 0f
@@ -292,12 +263,6 @@ class PageTextExtractor(
         return if (ix > 0f && iy > 0f) ix * iy / area else 0f
     }
 
-    /**
-     * Paddle reads the text of every block (the geometry of the block decides the crop). Then only the
-     * [expandable] blocks (those of ML Kit) are expanded; the [fixed] blocks (the detector boxes) keep their
-     * size. Collisions are resolved over all of them and the text is cleaned. If reading fails, the text the
-     * blocks already carry is cleaned and used instead.
-     */
     private suspend fun recognizeAndClean(
         bitmap: Bitmap,
         expandable: List<TranslationBlock>,
@@ -342,7 +307,6 @@ class PageTextExtractor(
         val imgW = bitmap.width.toFloat()
         val imgH = bitmap.height.toFloat()
         val sorted = recognized.sortedBy { it.first }
-        // the expansion is only for ML Kit blocks; a factor of 1 for the others only cleans their text
         val expanded = TextBlockMerger.expandBlocks(
             blocks = sorted.filter { it.first < expandable.size }.map { it.second },
             imgWidth = imgW,
@@ -357,11 +321,9 @@ class PageTextExtractor(
         )
         val all = (expanded + kept).toMutableList()
         TextBlockMerger.resolveCollisions(blocks = all, imgWidth = imgW, imgHeight = imgH)
-        // تنظيف نهائي بعد التعرف والتوسيع وحل التصادمات
         return TextBlockMerger.filterBlocks(all, filterOptions).toMutableList()
     }
 
-    /** ML Kit on the crop of one detector box. Only the boxes are used, not its text. Page pixels; empty if none. */
     private suspend fun mlKitOnRegion(
         bitmap: Bitmap,
         region: BubbleDetector.Box,
@@ -381,7 +343,6 @@ class PageTextExtractor(
             crop = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
             val boxes = runMlKitOnBitmap(crop, offsetY = 0f, isLongPage = false)
                 .map { it.copy(x = it.x + startX, y = it.y + startY) }
-            // the padding can bring in the text of a neighbour: keep only boxes whose centre is in the region
             val inside = boxes.filter {
                 val cx = it.x + it.width / 2f
                 val cy = it.y + it.height / 2f
@@ -398,7 +359,6 @@ class PageTextExtractor(
         }
     }
 
-    /** Gives [block] the same crop reader that the old hybrid path uses, and closes it afterwards. */
     private suspend fun <T> withDirectRecognizer(block: suspend (suspend (Bitmap) -> String) -> T): T {
         val activeSession = session
         val ctx = context
@@ -413,11 +373,6 @@ class PageTextExtractor(
         }
     }
 
-    /**
-     * Takes the detector regions that the full-page ML Kit did not already read, runs ML Kit on their crops at
-     * the same time, and keeps the detector box where it still finds nothing. Neither gives text that is used:
-     * Paddle reads every block later.
-     */
     private suspend fun recoverMissedBoxes(
         bitmap: Bitmap,
         existing: List<OcrBox>,
@@ -429,8 +384,6 @@ class PageTextExtractor(
         if (regions.isEmpty()) return none
 
         val missed = regions.filter { box ->
-            // ML Kit already read the text of this bubble: its box lies inside the detected one. The detected box
-            // is usually much bigger than the text, so how much of it is covered says nothing in that case.
             !hasTextInside(box, existing) &&
                 !touchesMultipleBoxes(box, existing) &&
                 coveredFraction(box, existing) < config.bubbleCoveredFraction
@@ -467,11 +420,6 @@ class PageTextExtractor(
         return MissedBoxes(cropBoxes, detectorBoxes)
     }
 
-    /**
-     * A detector region that touches exactly one ML Kit box and holds it whole (at least [fullCover] of
-     * the box inside) is the bubble itself: its box replaces the ML Kit box (the text size and angle of ML Kit
-     * stay). Regions that touch two or more ML Kit boxes, or cut the box, leave the ML Kit boxes for the merge.
-     */
     private fun snapToDetectorBoxes(
         mlBoxes: List<OcrBox>,
         regions: List<BubbleDetector.Box>,
@@ -509,7 +457,6 @@ class PageTextExtractor(
         box.x < region.x + region.width && box.x + box.width > region.x &&
             box.y < region.y + region.height && box.y + box.height > region.y
 
-    /** The part of [box] (0..1) that lies inside [region]. */
     private fun boxInsideRegionFraction(box: OcrBox, region: BubbleDetector.Box): Float {
         val area = box.width * box.height
         if (area <= 0f) return 0f
@@ -518,7 +465,6 @@ class PageTextExtractor(
         return if (ix > 0f && iy > 0f) ix * iy / area else 0f
     }
 
-    /** true when a box of [boxes] lies mostly (at least [TEXT_INSIDE_FRACTION] of its area) inside [box]. */
     private fun hasTextInside(box: BubbleDetector.Box, boxes: List<OcrBox>): Boolean {
         for (other in boxes) {
             val area = other.width * other.height
@@ -849,10 +795,10 @@ class PageTextExtractor(
 
     private fun OcrBox.toBlock() = TranslationBlock(
         text = text,
-        width = width,
-        height = height,
-        symWidth = symWidth,
-        symHeight = symHeight,
+        width = max(width, MIN_BOX_PX),
+        height = max(height, MIN_BOX_PX),
+        symWidth = max(symWidth, DEFAULT_SYMBOL * 0.6f),
+        symHeight = max(symHeight, DEFAULT_SYMBOL * 0.6f),
         angle = angle,
         x = x,
         y = y,
@@ -862,19 +808,11 @@ class PageTextExtractor(
         const val DEFAULT_SYMBOL = 15f
 
         private const val MIN_BOX_PX = 6f
-
-        /** A box counts as inside a detected bubble when this part of its area is inside it. */
         private const val TEXT_INSIDE_FRACTION = 0.5f
-        /** Bubble-first path: margin around a detector box before ML Kit reads it, and the smallest crop it gets. */
         private const val REGION_PAD_PX = 8f
         private const val ML_KIT_MIN_SIDE = 32
-
-        /** A detector box that lies this much inside a better box of another class is the same lettering. */
         private const val REGION_DUPLICATE_INSIDE = 0.8f
-
-        /** The usual part of an ML Kit box that must be inside a detector region for the region to replace it. */
         private const val DEFAULT_FULL_COVER_FRACTION = 0.7f
-
         private const val MIN_OVERLAP_REOCR_PX = 12f
         private const val MAX_OVERLAP_REOCR_BLOCKS = 3
         private const val LONG_IMAGE_ASPECT_RATIO = 2.5f
@@ -888,28 +826,14 @@ class PageTextExtractor(
     }
 }
 
-/**
- * How strongly boxes of text that are close to each other are joined into one bubble ([TextBlockMerger]).
- * The default values give exactly the behaviour the merger always had.
- */
 class MergeOptions(
-    /**
-     * Scales the largest gap allowed between two boxes: 1 is the usual (1.2 characters, and 2 characters
-     * vertically in hybrid mode), 0 only joins boxes that touch, 2 joins boxes twice as far apart.
-     */
     val gapScale: Float = 1f,
-    /**
-     * Scales how forgiving the alignment test is: 1 is the usual, more than 1 joins boxes that line up less
-     * well (less overlap needed), less than 1 asks for a better alignment.
-     */
     val alignScale: Float = 1f,
-    /** Boxes whose angles differ by less than this many degrees can be joined. */
     val angleTolerance: Float = DEFAULT_ANGLE,
 ) {
     val isDefault: Boolean
         get() = gapScale == 1f && alignScale == 1f && angleTolerance == DEFAULT_ANGLE
 
-    /** Empty for the default values; otherwise part of the key under which the text of a page is saved. */
     val signature: String
         get() = if (isDefault) "" else "mg${percent(gapScale)}_${percent(alignScale)}_${angleTolerance.roundToInt()}"
 
@@ -1138,8 +1062,8 @@ internal object TextBlockMerger {
         imgWidth: Float,
         imgHeight: Float,
     ): TranslationBlock {
-        val newW = max(1f, b.width * factor)
-        val newH = max(1f, b.height * factor)
+        val newW = max(PageTextExtractor.DEFAULT_SYMBOL, b.width * factor)
+        val newH = max(PageTextExtractor.DEFAULT_SYMBOL, b.height * factor)
         return b.copy(
             width = newW,
             height = newH,
@@ -1198,7 +1122,6 @@ internal object TextBlockMerger {
         return floatArrayOf(bestX * len, bestY * len)
     }
 
-    /** The part of the smaller box that must be covered, made easier ([tolerance] over 1) or harder (under 1). */
     private fun required(base: Float, tolerance: Float): Float = (base / tolerance).coerceIn(0.05f, 1f)
 
     private fun shouldMergeTextBlock(
@@ -1212,7 +1135,6 @@ internal object TextBlockMerger {
         if (!angleSimilar) return false
 
         val alignment = options.alignScale
-
         val isVertical = abs(r1.angle) in 70.0..110.0
         val r1Right = r1.x + r1.width
         val r1Bottom = r1.y + r1.height
