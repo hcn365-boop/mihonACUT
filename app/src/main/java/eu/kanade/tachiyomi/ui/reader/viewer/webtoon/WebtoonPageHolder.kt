@@ -27,9 +27,9 @@ import java.io.InputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -127,6 +127,7 @@ class WebtoonPageHolder(
         loadJob?.cancel()
         loadJob = null
 
+        hideProcessingIndicator()
         removeErrorLayout()
         frame.recycle()
         progressIndicator.setProgress(0)
@@ -206,32 +207,29 @@ class WebtoonPageHolder(
     private var previewReady: CompletableDeferred<Unit>? = null
 
     /** A small spinner in the corner: shown while the original page is on screen and the processed one is made. */
-    private var processingContainer: FrameLayout? = null
     private var processingIndicator: ReaderProgressIndicator? = null
 
     private fun showProcessingIndicator() {
-        if (processingIndicator == null) {
-            // Like the normal spinner, it sits in the first screen of the page (the page itself can be very tall).
-            val container = FrameLayout(context)
-            frame.addView(container, MATCH_PARENT, parentHeight)
+        if (!AiConfig.processingIndicator) return
+
+        val indicator = processingIndicator ?: ReaderProgressIndicator(context).also { created ->
             val margin = (PROCESSING_INDICATOR_MARGIN_DP * context.resources.displayMetrics.density).toInt()
-            val created = ReaderProgressIndicator(context).apply {
-                layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END)
-                    .apply { setMargins(margin, margin, margin, margin) }
-                scaleX = PROCESSING_INDICATOR_SCALE
-                scaleY = PROCESSING_INDICATOR_SCALE
-                setProgress(0)
+            created.layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                gravity = Gravity.TOP or Gravity.END
+                setMargins(margin, margin, margin, margin)
             }
-            container.addView(created)
-            processingContainer = container
+            created.scaleX = PROCESSING_INDICATOR_SCALE
+            created.scaleY = PROCESSING_INDICATOR_SCALE
+            created.setProgress(0)
+            frame.addView(created)
             processingIndicator = created
         }
-        processingContainer?.isVisible = true
-        processingIndicator?.show()
+        indicator.show()
+        indicator.bringToFront()
     }
 
     private fun hideProcessingIndicator() {
-        processingContainer?.isVisible = false
+        processingIndicator?.hide()
     }
 
     private fun imageConfig() = ReaderPageImageView.Config(
@@ -254,7 +252,7 @@ class WebtoonPageHolder(
         previewReady = CompletableDeferred()
         withUIContext {
             frame.setImage(source, false, imageConfig())
-            showProcessingIndicator()
+            if (AiConfig.processingIndicator) showProcessingIndicator()
         }
         return true
     }
