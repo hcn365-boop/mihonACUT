@@ -7,6 +7,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
@@ -14,6 +15,8 @@ import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -43,6 +46,7 @@ class OcrBox(
     val symWidth: Float = PageTextExtractor.DEFAULT_SYMBOL,
     val symHeight: Float = PageTextExtractor.DEFAULT_SYMBOL,
     val angle: Float = 0f,
+    val isDetectorRegion: Boolean = false,
 ) {
     internal fun copy(
         text: String = this.text,
@@ -53,6 +57,7 @@ class OcrBox(
         symWidth: Float = this.symWidth,
         symHeight: Float = this.symHeight,
         angle: Float = this.angle,
+        isDetectorRegion: Boolean = this.isDetectorRegion,
     ) = OcrBox(
         text = text,
         x = x,
@@ -62,7 +67,36 @@ class OcrBox(
         symWidth = symWidth,
         symHeight = symHeight,
         angle = angle,
+        isDetectorRegion = isDetectorRegion,
     )
+}
+
+/**
+ * Stores the raw geometry produced by ML Kit or BubbleDetector before any merging,
+ * expansion, or collision shifting so the renderer can enforce a reliable minimum cover.
+ */
+data class ProtectedBounds(
+    val rect: RectF,
+    val fromDetector: Boolean,
+    val symWidth: Float,
+    val symHeight: Float,
+    val angle: Float,
+)
+
+object BlockBoundsRegistry {
+    private val boundsMap: MutableMap<TranslationBlock, ProtectedBounds> =
+        Collections.synchronizedMap(WeakHashMap())
+
+    fun record(block: TranslationBlock, bounds: ProtectedBounds) {
+        boundsMap[block] = bounds
+    }
+
+    fun get(block: TranslationBlock): ProtectedBounds? = boundsMap[block]
+
+    fun transfer(from: TranslationBlock, to: TranslationBlock, mergedBounds: ProtectedBounds? = null) {
+        val effective = mergedBounds ?: boundsMap[from] ?: return
+        boundsMap[to] = effective
+    }
 }
 
 class PageTextExtractor(
@@ -287,8 +321,11 @@ class PageTextExtractor(
                                     overlappingBlocks = overlapping,
                                     recognizeCropBitmap = recognize,
                                 )
-                                TextBlockMerger.cleanAndFilterText(text, filterOptions)
-                                    ?.let { idx to block.copy(text = it) }
+                                TextBlockMerger.cleanAndFilterText(text, filterOptions)?.let { cleaned ->
+                                    val updated = block.copy(text = cleaned)
+                                    BlockBoundsRegistry.transfer(block, updated)
+                                    idx to updated
+                                }
                             }
                         }
                     }.awaitAll().filterNotNull()
@@ -411,6 +448,7 @@ class PageTextExtractor(
                 height = region.height,
                 symWidth = symWidth,
                 symHeight = symHeight,
+                isDetectorRegion = true,
             )
         }
         logcat(LogPriority.DEBUG) {
@@ -446,6 +484,7 @@ class PageTextExtractor(
                     symWidth = only.symWidth,
                     symHeight = only.symHeight,
                     angle = only.angle,
+                    isDetectorRegion = true,
                 ),
             )
         }
@@ -542,6 +581,7 @@ class PageTextExtractor(
                                     x = startX + box.x,
                                     y = startY + box.y,
                                     angle = mlBox.angle,
+                                    isDetectorRegion = mlBox.isDetectorRegion,
                                 )
                             }
                         } catch (e: Exception) {
@@ -784,6 +824,7 @@ class PageTextExtractor(
                 symWidth = symbol?.width()?.toFloat() ?: DEFAULT_SYMBOL,
                 symHeight = symbol?.height()?.toFloat() ?: DEFAULT_SYMBOL,
                 angle = line?.angle ?: 0f,
+                isDetectorRegion = false,
             )
         }
     }
@@ -793,16 +834,33 @@ class PageTextExtractor(
         return recognize(image).filter { it.text.isNotBlank() }
     }
 
-    private fun OcrBox.toBlock() = TranslationBlock(
-        text = text,
-        width = max(width, MIN_BOX_PX),
-        height = max(height, MIN_BOX_PX),
-        symWidth = max(symWidth, DEFAULT_SYMBOL * 0.6f),
-        symHeight = max(symHeight, DEFAULT_SYMBOL * 0.6f),
-        angle = angle,
-        x = x,
-        y = y,
-    )
+    private fun OcrBox.toBlock(): TranslationBlock {
+        val w = max(width, MIN_BOX_PX)
+        val h = max(height, MIN_BOX_PX)
+        val sw = max(symWidth, DEFAULT_SYMBOL * 0.6f)
+        val sh = max(symHeight, DEFAULT_SYMBOL * 0.6f)
+        val block = TranslationBlock(
+            text = text,
+            width = w,
+            height = h,
+            symWidth = sw,
+            symHeight = sh,
+            angle = angle,
+            x = x,
+            y = y,
+        )
+        BlockBoundsRegistry.record(
+            block,
+            ProtectedBounds(
+                rect = RectF(x, y, x + w, y + h),
+                fromDetector = isDetectorRegion,
+                symWidth = sw,
+                symHeight = sh,
+                angle = angle,
+            ),
+        )
+        return block
+    }
 
     companion object {
         const val DEFAULT_SYMBOL = 15f
@@ -871,7 +929,9 @@ internal object TextBlockMerger {
         filterOptions: PageFilterOptions?,
     ): List<TranslationBlock> = blocks.mapNotNull { block ->
         val cleaned = cleanAndFilterText(block.text, filterOptions) ?: return@mapNotNull null
-        block.copy(text = cleaned)
+        val updated = block.copy(text = cleaned)
+        BlockBoundsRegistry.transfer(block, updated)
+        updated
     }
 
     internal fun filterBoxes(
@@ -934,10 +994,12 @@ internal object TextBlockMerger {
             expandBlocks(mergedBlocks, imgWidth, imgHeight, collisionPaddingFactor)
         } else {
             mergedBlocks.map { block ->
-                block.copy(
+                val updated = block.copy(
                     text = block.text.replace("\n", " ").trim(),
                     translation = block.translation?.replace("\n", " ")?.trim() ?: "",
                 )
+                BlockBoundsRegistry.transfer(block, updated)
+                updated
             }.toMutableList()
         }
 
@@ -975,7 +1037,7 @@ internal object TextBlockMerger {
             val newX = block.x - (newWidth - block.width) / 2f
             val newY = block.y - (newHeight - block.height) / 2f
 
-            block.copy(
+            val updated = block.copy(
                 text = cleanedText,
                 translation = cleanedTranslation,
                 width = newWidth.coerceAtMost(imgWidth),
@@ -983,6 +1045,8 @@ internal object TextBlockMerger {
                 x = newX.coerceIn(0f, imgWidth - newWidth.coerceAtMost(imgWidth)),
                 y = newY.coerceIn(0f, imgHeight - newHeight.coerceAtMost(imgHeight)),
             )
+            BlockBoundsRegistry.transfer(block, updated)
+            updated
         }.toMutableList()
     }
 
@@ -1002,7 +1066,9 @@ internal object TextBlockMerger {
             val maxY = max(minY, min(imgHeight - b.height, origY[idx] + maxDrift[idx]))
             val nx = (b.x + dx).coerceIn(minX, maxX)
             val ny = (b.y + dy).coerceIn(minY, maxY)
-            blocks[idx] = b.copy(x = nx, y = ny)
+            val updated = b.copy(x = nx, y = ny)
+            BlockBoundsRegistry.transfer(b, updated)
+            blocks[idx] = updated
             return floatArrayOf(nx - b.x, ny - b.y)
         }
 
@@ -1049,7 +1115,9 @@ internal object TextBlockMerger {
                     val a = blocks[i]
                     val b = blocks[j]
                     val idx = if (a.width * a.height <= b.width * b.height) i else j
-                    blocks[idx] = shrinkAroundCenter(blocks[idx], SHRINK_STEP, imgWidth, imgHeight)
+                    val shrunk = shrinkAroundCenter(blocks[idx], SHRINK_STEP, imgWidth, imgHeight)
+                    BlockBoundsRegistry.transfer(blocks[idx], shrunk)
+                    blocks[idx] = shrunk
                     steps++
                 }
             }
@@ -1224,7 +1292,7 @@ internal object TextBlockMerger {
 
         val joinedTranslation = ordered.joinToString(" ") { it.translation.trim() }.trim()
 
-        return TranslationBlock(
+        val merged = TranslationBlock(
             text = joinedText,
             translation = joinedTranslation,
             width = maxX - minX,
@@ -1235,5 +1303,25 @@ internal object TextBlockMerger {
             symWidth = (a.symWidth * a.text.length + b.symWidth * b.text.length) / totalLen,
             symHeight = (a.symHeight * a.text.length + b.symHeight * b.text.length) / totalLen,
         )
+
+        val boundsA = BlockBoundsRegistry.get(a)
+        val boundsB = BlockBoundsRegistry.get(b)
+        val unionRect = when {
+            boundsA != null && boundsB != null -> RectF(boundsA.rect).apply { union(boundsB.rect) }
+            boundsA != null -> RectF(boundsA.rect)
+            boundsB != null -> RectF(boundsB.rect)
+            else -> RectF(minX, minY, maxX, maxY)
+        }
+        BlockBoundsRegistry.record(
+            merged,
+            ProtectedBounds(
+                rect = unionRect,
+                fromDetector = (boundsA?.fromDetector == true) || (boundsB?.fromDetector == true),
+                symWidth = merged.symWidth,
+                symHeight = merged.symHeight,
+                angle = merged.angle,
+            ),
+        )
+        return merged
     }
 }
