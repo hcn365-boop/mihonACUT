@@ -135,7 +135,7 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 1) ML Kit على الصفحة كاملة + BubbleDetector على الصفحة كاملة بالتوازي (ML Kit خفيف، والـ detector قد يفوّت فقاعات)
+                // 1) ML Kit والـ BubbleDetector على الصفحة كاملة بالتوازي (ML Kit خفيف، والـ detector قد يفوّت فقاعات)
                 val (mlBoxes, regions) = coroutineScope {
                     val fullPage = async { extractMlKitBoxesWithFilter(bitmap) }
                     val detector = async { detectTextRegions(bitmap).orEmpty() }
@@ -147,7 +147,9 @@ class PageTextExtractor(
                 // 3) مناطق الـ detector التي لم يقرأها ML Kit على الصفحة: ML Kit على القصّة بالتوازي،
                 //    وإن لم يجد شيئًا يبقى صندوق الـ detector نفسه
                 val missed = recoverMissedBoxes(bitmap, cleanedMlBoxes, regions, filterOptions)
-                if (cleanedMlBoxes.isEmpty() && missed.mlKitBoxes.isEmpty() && missed.detectorBoxes.isEmpty()) return null
+                if (cleanedMlBoxes.isEmpty() && missed.mlKitBoxes.isEmpty() && missed.detectorBoxes.isEmpty()) {
+                    return null
+                }
 
                 // 3.5) منطقة detector تغطي صندوق ML Kit واحدًا فقط وتحتويه بالكامل (من الصفحة أو من القصّة):
                 //      نستخدم صندوق الـ detector مباشرة بدل صندوق ML Kit
@@ -178,7 +180,7 @@ class PageTextExtractor(
                 }
 
                 // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
-                // صناديق ML Kit المتبقية (الصفحة كاملة + القصّات) تمرّ كلها على خوارزمية الدمج، وصناديق الـ detector تُضاف بعدها
+                // صناديق ML Kit المتبقية (الصفحة والقصّات) تمرّ على الدمج، وصناديق الـ detector تُضاف بعده
                 val mergedMlBlocks = TextBlockMerger.merge(
                     blocks = mlBoxesForMerge.map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
@@ -329,7 +331,8 @@ class PageTextExtractor(
         var crop: Bitmap? = null
         return try {
             crop = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
-            val boxes = runMlKitOnBitmap(crop).map { it.copy(x = it.x + startX, y = it.y + startY) }
+            val boxes = runMlKitOnBitmap(crop, offsetY = 0f, isLongPage = false)
+                .map { it.copy(x = it.x + startX, y = it.y + startY) }
             // the padding can bring in the text of a neighbour: keep only boxes whose centre is in the region
             val inside = boxes.filter {
                 val cx = it.x + it.width / 2f
