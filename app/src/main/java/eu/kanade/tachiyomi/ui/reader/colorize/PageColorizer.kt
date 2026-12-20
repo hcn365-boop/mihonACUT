@@ -344,6 +344,7 @@ object PageColorizer {
                     config.font.name,
                     config.filter.signature,
                     config.wordFitOptions().signature,
+                    config.merge.signature,
                     AiConfig.forceTranslate(MangaTranslationContext.mangaId).toString(),
                 )
                 "${baseName}_T$key"
