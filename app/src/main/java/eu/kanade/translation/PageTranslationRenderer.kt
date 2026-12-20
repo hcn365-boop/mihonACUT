@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -24,7 +23,7 @@ import kotlin.math.roundToInt
  * 1. the text size is limited so the longest word fits the width of the box;
  * 2. if that makes the text smaller than the smallest readable size, the side padding of the box is removed;
  * 3. if that is not enough, the box becomes wider, within clear limits (the maximum, the edges of the page and
- *    the neighbouring boxes).
+ *    the neighbouring boxes), and the white area that hides the original text grows with it.
  * Nothing of this is used when the translation language is written without spaces ([targetLanguage]).
  */
 class WordFitOptions(
@@ -62,25 +61,23 @@ object PageTranslationRenderer {
 
     /** A box turned by up to this many degrees still counts as straight. */
     private const val GROW_MAX_ANGLE = 5f
-    private const val STRIP_COLOR = Color.WHITE
+    private const val BUBBLE_COLOR = Color.WHITE
 
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
     private const val VERTICAL_ANGLE = 85f
 
-    /** Exact fit around each line's text with no extra padding or rounded corners. */
-    private const val STRIP_PAD_X = 0f
-    private const val STRIP_PAD_Y = 0f
-    private const val STRIP_RADIUS = 0f
+    /** Optional small trim/padding around the fitted text box after shrinking from all 4 sides. */
+    private const val BUBBLE_TRIM_PAD_X = 0f
+    private const val BUBBLE_TRIM_PAD_Y = 0f
 
     private val whitespace = Regex("\\s+")
 
     private class PreparedBlock(
-        val left: Float,
-        val top: Float,
-        val width: Float,
-        val height: Float,
+        val centerX: Float,
+        val centerY: Float,
         val angle: Float,
         val layout: StaticLayout,
+        val trimmedRect: RectF,
     )
 
     /**
@@ -108,22 +105,31 @@ object PageTranslationRenderer {
         val validBlocks = page.blocks.filter { it.translation.isNotBlank() }
         if (validBlocks.isEmpty()) return output
 
-        val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = STRIP_COLOR
+            color = BUBBLE_COLOR
         }
 
         val placed = placeBlocks(validBlocks, scale, output.width.toFloat(), typeface, boldText, wordFit)
-        val prepared = placed.mapNotNull {
-            prepareBlock(it, scale, canvas.width.toFloat(), canvas.height.toFloat(), typeface, boldText)
+        val prepared = placed.mapNotNull { item ->
+            prepareBlock(
+                placed = item,
+                scale = scale,
+                maxCanvasW = canvas.width.toFloat(),
+                maxCanvasH = canvas.height.toFloat(),
+                typeface = typeface,
+                boldText = boldText,
+            )
         }
 
+        // 1. رسم الفقاعات المربعة/المستطيلة بعد تقليصها من الجهات الأربع لتطابق النص الفعلي
         for (item in prepared) {
-            drawLineStrips(canvas, item, stripPaint)
+            drawTrimmedBubble(canvas, item, fillPaint)
         }
 
+        // 2. رسم النص المترجم فوق الفقاعة بنفس المحور والدوران
         for (item in prepared) {
-            drawPreparedText(canvas, item)
+            drawTranslatedText(canvas, item)
         }
 
         return output
@@ -169,65 +175,62 @@ object PageTranslationRenderer {
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), placed.maxNoBreakSize)
         val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
 
+        var minLineLeft = Float.POSITIVE_INFINITY
+        var maxLineRight = Float.NEGATIVE_INFINITY
+        var hasVisibleLine = false
+
+        for (lineIdx in 0 until layout.lineCount) {
+            val start = layout.getLineStart(lineIdx)
+            val end = layout.getLineEnd(lineIdx)
+            if (layout.text.subSequence(start, end).isBlank()) continue
+            hasVisibleLine = true
+            val l = layout.getLineLeft(lineIdx)
+            val r = layout.getLineRight(lineIdx)
+            minLineLeft = min(minLineLeft, min(l, r))
+            maxLineRight = max(maxLineRight, max(l, r))
+        }
+
+        val halfLayoutW = layout.width / 2f
+        val halfLayoutH = layout.height / 2f
+
+        val trimmedRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
+            val rectLeft = (-halfLayoutW + minLineLeft - BUBBLE_TRIM_PAD_X).coerceAtLeast(-halfLayoutW)
+            val rectRight = (-halfLayoutW + maxLineRight + BUBBLE_TRIM_PAD_X).coerceAtMost(halfLayoutW)
+            val rectTop = (-halfLayoutH - BUBBLE_TRIM_PAD_Y).coerceAtLeast(-halfLayoutH)
+            val rectBottom = (halfLayoutH + BUBBLE_TRIM_PAD_Y).coerceAtMost(halfLayoutH)
+            RectF(rectLeft, rectTop, max(rectLeft + MIN_BOX_PX, rectRight), max(rectTop + MIN_BOX_PX, rectBottom))
+        } else {
+            RectF(-halfLayoutW, -halfLayoutH, halfLayoutW, halfLayoutH)
+        }
+
         return PreparedBlock(
-            left = left,
-            top = top,
-            width = width,
-            height = height,
+            centerX = left + width / 2f,
+            centerY = top + height / 2f,
             angle = angle,
             layout = layout,
+            trimmedRect = trimmedRect,
         )
     }
 
-    private fun drawLineStrips(
+    private fun drawTrimmedBubble(
         canvas: Canvas,
         item: PreparedBlock,
-        stripPaint: Paint,
+        fillPaint: Paint,
     ) {
-        val layout = item.layout
-        val paint = layout.paint
-        val stripRect = RectF()
-        val textBounds = Rect()
-
         canvas.save()
-        canvas.translate(item.left + item.width / 2f, item.top + item.height / 2f)
+        canvas.translate(item.centerX, item.centerY)
         if (item.angle != 0f) canvas.rotate(item.angle)
-        canvas.translate(-layout.width / 2f, -layout.height / 2f)
-
-        for (lineIdx in 0 until layout.lineCount) {
-            val lineStart = layout.getLineStart(lineIdx)
-            val lineEnd = layout.getLineEnd(lineIdx)
-            val lineText = layout.text.subSequence(lineStart, lineEnd).toString()
-            if (lineText.isBlank()) continue
-
-            val trimmed = lineText.trim()
-            val lineLeft = min(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
-            val lineRight = max(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
-            val baseline = layout.getLineBaseline(lineIdx).toFloat()
-
-            paint.getTextBounds(trimmed, 0, trimmed.length, textBounds)
-            val top = baseline + textBounds.top
-            val bottom = baseline + textBounds.bottom
-
-            stripRect.set(
-                lineLeft - STRIP_PAD_X,
-                top - STRIP_PAD_Y,
-                lineRight + STRIP_PAD_X,
-                bottom + STRIP_PAD_Y,
-            )
-            canvas.drawRoundRect(stripRect, STRIP_RADIUS, STRIP_RADIUS, stripPaint)
-        }
-
+        canvas.drawRect(item.trimmedRect, fillPaint)
         canvas.restore()
     }
 
-    private fun drawPreparedText(
+    private fun drawTranslatedText(
         canvas: Canvas,
         item: PreparedBlock,
     ) {
         val layout = item.layout
         canvas.save()
-        canvas.translate(item.left + item.width / 2f, item.top + item.height / 2f)
+        canvas.translate(item.centerX, item.centerY)
         if (item.angle != 0f) canvas.rotate(item.angle)
         canvas.translate(-layout.width / 2f, -layout.height / 2f)
         layout.draw(canvas)
