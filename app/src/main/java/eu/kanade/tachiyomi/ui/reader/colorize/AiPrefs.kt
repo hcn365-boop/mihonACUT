@@ -76,6 +76,9 @@ class AiPrefs(
     val translateWordFit: Preference<Boolean> = own(base.translateWordFit)
     val translateWordFitMinSize: Preference<Int> = own(base.translateWordFitMinSize)
     val translateWordFitMaxExpand: Preference<Int> = own(base.translateWordFitMaxExpand)
+    val translateMergeGap: Preference<Int> = own(base.translateMergeGap)
+    val translateMergeAlign: Preference<Int> = own(base.translateMergeAlign)
+    val translateMergeAngle: Preference<Int> = own(base.translateMergeAngle)
 
     fun forceTranslate(mangaId: Long): Preference<Boolean> = base.mangaForceTranslate(mangaId)
 
@@ -122,6 +125,7 @@ class AiPrefs(
         translateOcrFilter, translatePaddleSharpen, translatePaddleLimitUpscale, translateOcrOnOriginal,
         translateBubbleDetector, translateBubbleFreeText, translateBubbleCovered,
         translateWordFit, translateWordFitMinSize, translateWordFitMaxExpand,
+        translateMergeGap, translateMergeAlign, translateMergeAngle,
     )
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
@@ -204,6 +208,9 @@ class AiPrefs(
         reset(translateWordFit)
         reset(translateWordFitMinSize)
         reset(translateWordFitMaxExpand)
+        reset(translateMergeGap)
+        reset(translateMergeAlign)
+        reset(translateMergeAngle)
         reset(translateShowOriginal)
         reset(aiFastCoresOnly)
         reset(aiThreadSpinning)
@@ -287,5 +294,8 @@ class AiPrefs(
         copy(base.translateWordFit)
         copy(base.translateWordFitMinSize)
         copy(base.translateWordFitMaxExpand)
+        copy(base.translateMergeGap)
+        copy(base.translateMergeAlign)
+        copy(base.translateMergeAngle)
     }
 }
