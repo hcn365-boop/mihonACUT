@@ -314,6 +314,14 @@ class ReaderPreferences(
     // Percent of a detected lettering that ML Kit's boxes must cover for it to count as already read
     val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 35)
 
+    // The bubble detector is the first step: ML Kit is not run on the whole page, only on the detected regions
+    val translateBubbleFirst: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_bubble_first", false)
+
+    // Percent of an ML Kit box that must lie inside a detected region for the region to replace that box
+    val translateBubbleFullCover: Preference<Int> =
+        preferenceStore.getInt("pref_translate_bubble_full_cover", 70)
+
     // How the translated text is kept from cutting a word across lines (can be kept per manga)
     val translateWordFit: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_word_fit", true)
 
