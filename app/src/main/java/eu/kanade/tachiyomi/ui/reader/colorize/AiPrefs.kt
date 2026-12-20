@@ -73,6 +73,8 @@ class AiPrefs(
     val translateBubbleDetector: Preference<Boolean> = own(base.translateBubbleDetector)
     val translateBubbleFreeText: Preference<Boolean> = own(base.translateBubbleFreeText)
     val translateBubbleCovered: Preference<Int> = own(base.translateBubbleCovered)
+    val translateBubbleFirst: Preference<Boolean> = own(base.translateBubbleFirst)
+    val translateBubbleFullCover: Preference<Int> = own(base.translateBubbleFullCover)
     val translateWordFit: Preference<Boolean> = own(base.translateWordFit)
     val translateWordFitMinSize: Preference<Int> = own(base.translateWordFitMinSize)
     val translateWordFitMaxExpand: Preference<Int> = own(base.translateWordFitMaxExpand)
@@ -124,6 +126,7 @@ class AiPrefs(
         translateLatinMinLetters, translateSkipSameLanguage, translateLatinKeepWords, translateLatinKeepCommon,
         translateOcrFilter, translatePaddleSharpen, translatePaddleLimitUpscale, translateOcrOnOriginal,
         translateBubbleDetector, translateBubbleFreeText, translateBubbleCovered,
+        translateBubbleFirst, translateBubbleFullCover,
         translateWordFit, translateWordFitMinSize, translateWordFitMaxExpand,
         translateMergeGap, translateMergeAlign, translateMergeAngle,
     )
@@ -205,6 +208,8 @@ class AiPrefs(
         reset(translateBubbleDetector)
         reset(translateBubbleFreeText)
         reset(translateBubbleCovered)
+        reset(translateBubbleFirst)
+        reset(translateBubbleFullCover)
         reset(translateWordFit)
         reset(translateWordFitMinSize)
         reset(translateWordFitMaxExpand)
@@ -291,6 +296,8 @@ class AiPrefs(
         copy(base.translateBubbleDetector)
         copy(base.translateBubbleFreeText)
         copy(base.translateBubbleCovered)
+        copy(base.translateBubbleFirst)
+        copy(base.translateBubbleFullCover)
         copy(base.translateWordFit)
         copy(base.translateWordFitMinSize)
         copy(base.translateWordFitMaxExpand)
