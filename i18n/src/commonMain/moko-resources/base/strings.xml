@@ -1208,6 +1208,11 @@
     <string name="ai_wordfit_min_size">Smallest text before the bubble is widened (of the size of the original characters)</string>
     <string name="ai_wordfit_max_expand">Most a bubble may be widened (extra width)</string>
     <string name="ai_wordfit_note">Not used when the translation language is written without spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese). A bubble never grows into a neighbouring bubble or past the page edge.</string>
+    <string name="ai_merge_title">Joining boxes of text into one bubble</string>
+    <string name="ai_merge_gap">Largest gap between two boxes that are joined (100% is the usual)</string>
+    <string name="ai_merge_align">How forgiving the alignment is (more joins boxes that line up less well, less asks for a better alignment)</string>
+    <string name="ai_merge_angle">Largest difference of angle between two boxes that are joined</string>
+    <string name="ai_merge_note">The text found on a page is kept as it was joined, so with values other than the usual, pages are read again once when you change them. Lower values keep neighbouring bubbles apart; higher values join the lines of one bubble that were read as separate boxes.</string>
     <string name="ai_translate_show_original">Show the original text (the translation stays on and saved, and comes back when this is off)</string>
 
     <!-- AI Acceleration & Runtime -->
