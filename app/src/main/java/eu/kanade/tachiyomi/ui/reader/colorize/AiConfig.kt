@@ -7,6 +7,7 @@ import eu.kanade.translation.BatchLimits
 import eu.kanade.translation.MangaTranslationContext
 import eu.kanade.translation.OcrMode
 import eu.kanade.translation.PageFilterOptions
+import eu.kanade.translation.MergeOptions
 import eu.kanade.translation.TranslationFont
 import eu.kanade.translation.WordFitOptions
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
@@ -56,6 +57,8 @@ class TranslationConfig(
     val wordFitMinSize: Float = 0.55f,
     /** How much wider than the original a box may become (1.4 = 40% wider). */
     val wordFitMaxExpand: Float = 1.4f,
+    /** How strongly boxes of text close to each other are joined into one bubble. */
+    val merge: MergeOptions = MergeOptions(),
 ) {
     fun wordFitOptions() = WordFitOptions(
         enabled = wordFit,
@@ -434,6 +437,11 @@ object AiConfig {
             wordFit = p.translateWordFit.get(),
             wordFitMinSize = p.translateWordFitMinSize.get().coerceIn(20, 100) / 100f,
             wordFitMaxExpand = 1f + p.translateWordFitMaxExpand.get().coerceIn(0, 100) / 100f,
+            merge = MergeOptions(
+                gapScale = p.translateMergeGap.get().coerceIn(0, 300) / 100f,
+                alignScale = p.translateMergeAlign.get().coerceIn(50, 200) / 100f,
+                angleTolerance = p.translateMergeAngle.get().coerceIn(0, 45).toFloat(),
+            ),
         )
     }
 }
