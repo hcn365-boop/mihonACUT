@@ -650,6 +650,38 @@ class PageTextExtractor(
     }
 }
 
+/**
+ * How strongly boxes of text that are close to each other are joined into one bubble ([TextBlockMerger]).
+ * The default values give exactly the behaviour the merger always had.
+ */
+class MergeOptions(
+    /**
+     * Scales the largest gap allowed between two boxes: 1 is the usual (1.2 characters, and 2 characters
+     * vertically in hybrid mode), 0 only joins boxes that touch, 2 joins boxes twice as far apart.
+     */
+    val gapScale: Float = 1f,
+    /**
+     * Scales how forgiving the alignment test is: 1 is the usual, more than 1 joins boxes that line up less
+     * well (less overlap needed), less than 1 asks for a better alignment.
+     */
+    val alignScale: Float = 1f,
+    /** Boxes whose angles differ by less than this many degrees can be joined. */
+    val angleTolerance: Float = DEFAULT_ANGLE,
+) {
+    val isDefault: Boolean
+        get() = gapScale == 1f && alignScale == 1f && angleTolerance == DEFAULT_ANGLE
+
+    /** Empty for the default values; otherwise part of the key under which the text of a page is saved. */
+    val signature: String
+        get() = if (isDefault) "" else "mg${percent(gapScale)}_${percent(alignScale)}_${angleTolerance.roundToInt()}"
+
+    private fun percent(value: Float) = (value * 100).roundToInt()
+
+    companion object {
+        const val DEFAULT_ANGLE = 15f
+    }
+}
+
 internal object TextBlockMerger {
     private val urlPattern = Regex("(?i)(https?://\\S+|www\\.\\S+|\\S+\\.(com|net|org|io|me|cc|tv|info))")
     private val symbolsFilterPattern = Regex("""[_~•°^@#$&|\-]""")
@@ -700,6 +732,7 @@ internal object TextBlockMerger {
         if (blocks.isEmpty()) return mutableListOf()
 
         val filterOptions = AiConfig.translation?.filter
+        val mergeOptions = AiConfig.translation?.merge ?: MergeOptions()
         val afterFilterBlocks = filterBlocks(blocks, filterOptions)
         if (afterFilterBlocks.isEmpty()) return mutableListOf()
 
@@ -718,7 +751,7 @@ internal object TextBlockMerger {
 
                 for (j in i + 1 until currentBlocks.size) {
                     if (visited[j]) continue
-                    if (shouldMergeTextBlock(currentMerged, currentBlocks[j], isHybrid)) {
+                    if (shouldMergeTextBlock(currentMerged, currentBlocks[j], isHybrid, mergeOptions)) {
                         currentMerged = mergeTextBlock(currentMerged, currentBlocks[j], isWebtoon)
                         visited[j] = true
                         mergedAny = true
@@ -927,10 +960,20 @@ internal object TextBlockMerger {
         return floatArrayOf(bestX * len, bestY * len)
     }
 
-    private fun shouldMergeTextBlock(r1: TranslationBlock, r2: TranslationBlock, isHybrid: Boolean): Boolean {
+    /** The part of the smaller box that must be covered, made easier ([tolerance] over 1) or harder (under 1). */
+    private fun required(base: Float, tolerance: Float): Float = (base / tolerance).coerceIn(0.05f, 1f)
+
+    private fun shouldMergeTextBlock(
+        r1: TranslationBlock,
+        r2: TranslationBlock,
+        isHybrid: Boolean,
+        options: MergeOptions,
+    ): Boolean {
         val angleDiff = abs(r1.angle - r2.angle)
-        val angleSimilar = angleDiff < 15 || abs(angleDiff - 180) < 15
+        val angleSimilar = angleDiff < options.angleTolerance || abs(angleDiff - 180) < options.angleTolerance
         if (!angleSimilar) return false
+
+        val alignment = options.alignScale
 
         val isVertical = abs(r1.angle) in 70.0..110.0
         val r1Right = r1.x + r1.width
@@ -941,18 +984,18 @@ internal object TextBlockMerger {
         val sH = max(r1.symHeight, max(r2.symHeight, 12f))
         val sW = max(r1.symWidth, max(r2.symWidth, 12f))
 
-        val gapMultiplier = 1.2f
+        val gapMultiplier = 1.2f * options.gapScale
         val maxAllowedGapX = sW * gapMultiplier
-        val maxAllowedGapY = if (isHybrid) sH * 2.0f else sH * gapMultiplier
+        val maxAllowedGapY = if (isHybrid) sH * 2.0f * options.gapScale else sH * gapMultiplier
 
         val yOverlap = max(0f, min(r1Bottom, r2Bottom) - max(r1.y, r2.y))
         val xOverlap = max(0f, min(r1Right, r2Right) - max(r1.x, r2.x))
 
         val minHeight = min(r1.height, r2.height)
-        val isFullVerticalCover = yOverlap >= (minHeight * 0.75f)
+        val isFullVerticalCover = yOverlap >= (minHeight * required(0.75f, alignment))
 
         val minWidth = min(r1.width, r2.width)
-        val isFullHorizontalCover = xOverlap >= (minWidth * 0.95f)
+        val isFullHorizontalCover = xOverlap >= (minWidth * required(0.95f, alignment))
         val isInCross = isFullHorizontalCover || isFullVerticalCover
         if (!isInCross) return false
 
@@ -971,7 +1014,7 @@ internal object TextBlockMerger {
             val dx = abs(r1.x - r2.x)
             val isOriginsClose = dy < maxAllowedGapY && dx < maxAllowedGapX
             val isSideBySide = sideGap < maxAllowedGapX && dy < maxAllowedGapY
-            val alignedVertically = yOverlap > (sH * 0.15f)
+            val alignedVertically = yOverlap > (sH * 0.15f / alignment)
             val closeHorizontally = sideGap < maxAllowedGapX
             return isOriginsClose || isSideBySide || (closeHorizontally && alignedVertically)
         } else {
@@ -982,10 +1025,11 @@ internal object TextBlockMerger {
             val sideGap = if (r1.x < r2.x) r2.x - r1Right else r1.x - r2Right
             if (sideGap > maxAllowedGapX) return false
 
-            val hasHighSideOverlap = xOverlap > (minWidth * 0.70f)
+            val hasHighSideOverlap = xOverlap > (minWidth * required(0.70f, alignment))
             val centerR1X = r1.x + r1.width / 2f
             val centerR2X = r2.x + r2.width / 2f
-            val centersAligned = abs(centerR1X - centerR2X) < max(r1.width, r2.width) * 0.35f
+            val centerTolerance = (0.35f * alignment).coerceAtMost(1f)
+            val centersAligned = abs(centerR1X - centerR2X) < max(r1.width, r2.width) * centerTolerance
             val isTouching = vGap <= maxAllowedGapY
             return (hasHighSideOverlap || centersAligned) && isTouching
         }
