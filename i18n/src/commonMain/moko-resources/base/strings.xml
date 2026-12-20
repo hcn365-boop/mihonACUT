@@ -1250,6 +1250,8 @@
     <string name="ai_ocr_on_original">Read the text from the original image while the page is processed (faster, may read worse)</string>
     <string name="ai_ocr_bubble_detector">Bubble detector: find text that ML Kit missed (hybrid mode, needs the model file)</string>
     <string name="ai_ocr_bubble_free_text">Also text outside the bubbles (sound effects, captions)</string>
+    <string name="ai_ocr_bubble_first">Detector first: ML Kit does not read the whole page, only the regions the detector finds (the whole page is read when there is no model or it finds nothing)</string>
+    <string name="ai_ocr_bubble_full_cover">A detected region replaces a single ML Kit box when this much of the box lies inside it</string>
     <string name="ai_ocr_bubble_covered">Text counts as already read when ML Kit covers</string>
     <string name="ai_display_section_title">Page display</string>
     <string name="ai_display_show_original_first">Show the original page while the processed one is being made</string>
