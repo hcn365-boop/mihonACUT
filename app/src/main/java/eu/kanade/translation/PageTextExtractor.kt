@@ -135,35 +135,28 @@ class PageTextExtractor(
                 )
             }
             OcrMode.HYBRID -> {
-                // 0) المسار الجديد: BubbleDetector ثم ML Kit بالتوازي على القصّات لتحديد مكان وحجم وعدد الفقاعات،
-                //    ثم الدمج الحالي (أو صندوق الـ detector إن لم يجد ML Kit شيئًا)، ثم Paddle للنص، ثم التنظيف.
-                var detectorRan = false
-                val regions = detectTextRegions(bitmap)
-                if (regions != null) {
-                    detectorRan = true
-                    if (regions.isNotEmpty()) {
-                        page.blocks = extractBubbleFirst(bitmap, regions, paddingFactor, filterOptions)
-                        return page.takeIf { it.blocks.isNotEmpty() }
-                    }
+                // 1) ML Kit على الصفحة كاملة + BubbleDetector على الصفحة كاملة بالتوازي (ML Kit خفيف، والـ detector قد يفوّت فقاعات)
+                val (mlBoxes, regions) = coroutineScope {
+                    val fullPage = async { extractMlKitBoxesWithFilter(bitmap) }
+                    val detector = async { detectTextRegions(bitmap).orEmpty() }
+                    fullPage.await() to detector.await()
                 }
-
-                // المسار القديم: يعمل فقط إذا كان الـ detector مغلقًا أو لم يجد شيئًا
-                // 1) ML Kit
-                val mlBoxes = extractMlKitBoxesWithFilter(bitmap)
                 // 2) تنظيف أولي لصناديق ML Kit
                 val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
 
-                // 3) BubbleDetector بعد التنظيف مع منع الصندوق الذي يلامس أكثر من صندوق واحد
-                //    (لا يُعاد تشغيله إذا شُغّل أعلاه ولم يجد شيئًا)
-                val recoveredBoxes = if (detectorRan) emptyList() else recoverMissedBoxes(bitmap, cleanedMlBoxes)
-                if (cleanedMlBoxes.isEmpty() && recoveredBoxes.isEmpty()) return null
+                // 3) مناطق الـ detector التي لم يقرأها ML Kit على الصفحة: ML Kit على القصّة بالتوازي،
+                //    وإن لم يجد شيئًا يبقى صندوق الـ detector نفسه
+                val missed = recoverMissedBoxes(bitmap, cleanedMlBoxes, regions, filterOptions)
+                val cropMlBoxes = missed.mlKitBoxes
+                val detectorBoxes = missed.detectorBoxes
+                if (cleanedMlBoxes.isEmpty() && cropMlBoxes.isEmpty() && detectorBoxes.isEmpty()) return null
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
-                    // 4) Paddle على الصناديق (ML Kit المنظّفة + المستعادة)
+                    // 4) Paddle على الصناديق (ML Kit المنظّفة + المستعادة + صناديق الـ detector)
                     val paddleRefinedBoxes = extractPaddleBoxesFromMlKitCrops(
                         bitmap = bitmap,
-                        mlBoxes = cleanedMlBoxes + recoveredBoxes,
+                        mlBoxes = cleanedMlBoxes + cropMlBoxes + detectorBoxes,
                     )
                     if (paddleRefinedBoxes.isEmpty()) return null
 
@@ -181,15 +174,16 @@ class PageTextExtractor(
                 }
 
                 // دمج الكتل الأصلية بدون توسيع قبل القص والـ OCR حتى لا يلتقط القص نصوصًا مجاورة
+                // صناديق ML Kit (الصفحة كاملة + القصّات) تمرّ كلها على خوارزمية الدمج، وصناديق الـ detector تُضاف بعدها
                 val mergedMlBlocks = TextBlockMerger.merge(
-                    blocks = cleanedMlBoxes.map { it.toBlock() },
+                    blocks = (cleanedMlBoxes + cropMlBoxes).map { it.toBlock() },
                     imgWidth = bitmap.width.toFloat(),
                     imgHeight = bitmap.height.toFloat(),
                     collisionPaddingFactor = paddingFactor,
                     isHybrid = isHybridMode,
                     expandBlocksEnabled = false,
                     resolveCollisionsEnabled = false,
-                ) + recoveredBoxes.map { it.toBlock() }
+                ) + detectorBoxes.map { it.toBlock() }
                 if (mergedMlBlocks.isEmpty()) return null
 
                 // Paddle يقرأ نص كل كتلة ثم توسيع وحل تصادمات وتنظيف نهائي
@@ -200,8 +194,8 @@ class PageTextExtractor(
         return page.takeIf { it.blocks.isNotEmpty() }
     }
 
-    /** A region found by the bubble detector, with the boxes ML Kit found inside it (empty when it found none). */
-    private class RegionRead(val region: BubbleDetector.Box, val mlBoxes: List<OcrBox>)
+    /** What the full-page ML Kit missed: boxes ML Kit found on the crops, and detector boxes (no text) elsewhere. */
+    private class MissedBoxes(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
 
     /**
      * Runs the bubble detector and keeps the regions that hold lettering.
@@ -247,72 +241,6 @@ class PageTextExtractor(
         val ix = min(box.x + box.width, container.x + container.width) - max(box.x, container.x)
         val iy = min(box.y + box.height, container.y + container.height) - max(box.y, container.y)
         return if (ix > 0f && iy > 0f) ix * iy / area else 0f
-    }
-
-    /**
-     * The detector and ML Kit only say where the bubbles are, how big and how many. 1) ML Kit on every region
-     * at the same time. 2) Its boxes go through the usual merge. 3) A region where ML Kit found nothing keeps
-     * the detector box. 4) Paddle reads the text of every block, then expand, resolve collisions and clean.
-     */
-    private suspend fun extractBubbleFirst(
-        bitmap: Bitmap,
-        regions: List<BubbleDetector.Box>,
-        paddingFactor: Float,
-        filterOptions: PageFilterOptions?,
-    ): MutableList<TranslationBlock> {
-        val imgW = bitmap.width.toFloat()
-        val imgH = bitmap.height.toFloat()
-
-        // 1) ML Kit in parallel on the cropped regions (the result keeps the order of [regions])
-        val semaphore = Semaphore(permits = workerPermits)
-        val reads = coroutineScope {
-            regions.map { region ->
-                async(Dispatchers.Default) {
-                    semaphore.withPermit { RegionRead(region, mlKitOnRegion(bitmap, region, filterOptions)) }
-                }
-            }.awaitAll()
-        }
-
-        // 2) the boxes of ML Kit through the existing merge (no expanding yet, text is read after this)
-        val mlBoxes = deduplicateTileBoxes(reads.flatMap { it.mlBoxes })
-        val mergedMlBlocks: List<TranslationBlock> = if (mlBoxes.isEmpty()) {
-            emptyList()
-        } else {
-            TextBlockMerger.merge(
-                blocks = mlBoxes.map { it.toBlock() },
-                imgWidth = imgW,
-                imgHeight = imgH,
-                collisionPaddingFactor = paddingFactor,
-                isHybrid = true,
-                expandBlocksEnabled = false,
-                resolveCollisionsEnabled = false,
-            )
-        }
-
-        // 3) regions where ML Kit found nothing: the detector box is the block
-        val symWidth = medianOrDefault(mlBoxes.map { it.symWidth })
-        val symHeight = medianOrDefault(mlBoxes.map { it.symHeight })
-        val detectorBlocks = reads.filter { it.mlBoxes.isEmpty() }.map { read ->
-            TranslationBlock(
-                text = "",
-                x = read.region.x,
-                y = read.region.y,
-                width = read.region.width,
-                height = read.region.height,
-                symWidth = symWidth,
-                symHeight = symHeight,
-                angle = 0f,
-            )
-        }
-        logcat(LogPriority.DEBUG) {
-            "[Perf] BubbleFirst: ${mergedMlBlocks.size} blocks from ML Kit, ${detectorBlocks.size} from the detector"
-        }
-
-        val geometry = mergedMlBlocks + detectorBlocks
-        if (geometry.isEmpty()) return mutableListOf()
-
-        // 4) Paddle reads, then the final cleaning
-        return recognizeAndClean(bitmap, geometry, paddingFactor, filterOptions)
     }
 
     /**
@@ -428,53 +356,57 @@ class PageTextExtractor(
     }
 
     /**
-     * Asks the small bubble detector for lettering and keeps what ML Kit did not already read.
-     * @return boxes with no text (empty if the detector is off, has no model file, or finds nothing new)
+     * Takes the detector regions that the full-page ML Kit did not already read, runs ML Kit on their crops at
+     * the same time, and keeps the detector box where it still finds nothing. Neither gives text that is used:
+     * Paddle reads every block later.
      */
-    private suspend fun recoverMissedBoxes(bitmap: Bitmap, existing: List<OcrBox>): List<OcrBox> {
-        val config = AiConfig.translation ?: return emptyList()
-        if (!config.bubbleDetector) return emptyList()
-        val ctx = context ?: return emptyList()
-        val detected = try {
-            BubbleDetector.detect(ctx, bitmap)
-        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "Bubble detector failed" }
-            return emptyList()
-        }
-        if (detected.isEmpty()) return emptyList()
+    private suspend fun recoverMissedBoxes(
+        bitmap: Bitmap,
+        existing: List<OcrBox>,
+        regions: List<BubbleDetector.Box>,
+        filterOptions: PageFilterOptions?,
+    ): MissedBoxes {
+        val none = MissedBoxes(emptyList(), emptyList())
+        val config = AiConfig.translation ?: return none
+        if (regions.isEmpty()) return none
 
-        val symWidth = medianOrDefault(existing.map { it.symWidth })
-        val symHeight = medianOrDefault(existing.map { it.symHeight })
-
-        val recovered = ArrayList<BubbleDetector.Box>()
-        for (box in detected) {
-            if (box.classId == BubbleDetector.CLASS_BUBBLE) continue
-            if (box.classId == BubbleDetector.CLASS_TEXT_FREE && !config.bubbleFreeText) continue
-            if (box.width < MIN_BOX_PX || box.height < MIN_BOX_PX) continue
+        val missed = regions.filter { box ->
             // ML Kit already read the text of this bubble: its box lies inside the detected one. The detected box
             // is usually much bigger than the text, so how much of it is covered says nothing in that case.
-            if (hasTextInside(box, existing)) continue
-            if (touchesMultipleBoxes(box, existing)) continue
-            if (coveredFraction(box, existing) >= config.bubbleCoveredFraction) continue
-            if (recovered.any { BubbleDetector.iou(it, box) > 0.5f }) continue
-            recovered.add(box)
+            !hasTextInside(box, existing) &&
+                !touchesMultipleBoxes(box, existing) &&
+                coveredFraction(box, existing) < config.bubbleCoveredFraction
         }
-        logcat(LogPriority.DEBUG) {
-            "[Perf] BubbleDetector: ${detected.size} boxes, ${recovered.size} not read by ML Kit"
+        if (missed.isEmpty()) return none
+
+        val semaphore = Semaphore(permits = workerPermits)
+        val reads = coroutineScope {
+            missed.map { region ->
+                async(Dispatchers.Default) {
+                    semaphore.withPermit { region to mlKitOnRegion(bitmap, region, filterOptions) }
+                }
+            }.awaitAll()
         }
-        return recovered.map {
+
+        val cropBoxes = deduplicateTileBoxes(reads.flatMap { it.second })
+        val symWidth = medianOrDefault((existing + cropBoxes).map { it.symWidth })
+        val symHeight = medianOrDefault((existing + cropBoxes).map { it.symHeight })
+        val detectorBoxes = reads.filter { it.second.isEmpty() }.map { (region, _) ->
             OcrBox(
                 text = "",
-                x = it.x,
-                y = it.y,
-                width = it.width,
-                height = it.height,
+                x = region.x,
+                y = region.y,
+                width = region.width,
+                height = region.height,
                 symWidth = symWidth,
                 symHeight = symHeight,
             )
         }
+        logcat(LogPriority.DEBUG) {
+            "[Perf] BubbleFirst: ${regions.size} regions, ${missed.size} not read by the full page ML Kit, " +
+                "${cropBoxes.size} boxes from crops, ${detectorBoxes.size} detector-only"
+        }
+        return MissedBoxes(cropBoxes, detectorBoxes)
     }
 
     /** true when a box of [boxes] lies mostly (at least [TEXT_INSIDE_FRACTION] of its area) inside [box]. */
