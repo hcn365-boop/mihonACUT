@@ -28,15 +28,32 @@ import kotlin.math.roundToInt
  */
 class WordFitOptions(
     val enabled: Boolean = true,
-    /** The smallest readable text size, as a part of the size of the characters of the original text. */
-    val minSizeFraction: Float = 0.55f,
-    /** How much wider than the original box a box may become (1.4 = 40% wider). */
-    val maxExpandFactor: Float = 1.4f,
+    /**
+     * The smallest readable text size, as a part of the size of the characters of the original text
+     * (0.85 = 85%). Kept between 40% and 200%.
+     */
+    minSizeFraction: Float = 0.85f,
+    /** How much wider than the original box a box may become (1.6 = 60% wider). Kept between 0% and 150%. */
+    maxExpandFactor: Float = 1.6f,
     val targetLanguage: TextTranslatorLanguage? = null,
+    /** The smallest text size in pixels, whatever the size of the original text. */
+    minTextPx: Int = 18,
+    /**
+     * How much of the unused part of the bubble is cut away on each of the four sides, from 0 (nothing: the
+     * whole box of the block stays white) to 1 (everything: the white hugs the text). With 0.5 and 10 px of
+     * unused space above the text, 5 px are cut.
+     */
+    bubbleTrimFraction: Float = 0.5f,
 ) {
+    val minSizeFraction: Float = minSizeFraction.coerceIn(0.40f, 2.00f)
+    val maxExpandFactor: Float = maxExpandFactor.coerceIn(1.0f, 2.5f)
+    val minTextPx: Int = minTextPx.coerceIn(4, 100)
+    val bubbleTrimFraction: Float = bubbleTrimFraction.coerceIn(0f, 1f)
+
     /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
     val signature: String
-        get() = "wf${if (enabled) 1 else 0}_${percent(minSizeFraction)}_${percent(maxExpandFactor)}"
+        get() = "wf${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
+            "_${this.minTextPx}_${percent(this.bubbleTrimFraction)}"
 
     private fun percent(value: Float) = (value * 100).roundToInt()
 }
@@ -44,7 +61,6 @@ class WordFitOptions(
 object PageTranslationRenderer {
 
     private const val MIN_BOX_PX = 6f
-    private const val MIN_TEXT_PX = 10
     private const val MAX_TEXT_PX = 220
 
     /** The part of the width of a box kept empty on each side of the text. */
@@ -125,6 +141,8 @@ object PageTranslationRenderer {
                 maxCanvasH = canvas.height.toFloat(),
                 typeface = typeface,
                 boldText = boldText,
+                minTextPx = wordFit.minTextPx,
+                trimFraction = wordFit.bubbleTrimFraction,
             )
         }
 
@@ -148,6 +166,8 @@ object PageTranslationRenderer {
         maxCanvasH: Float,
         typeface: Typeface,
         boldText: Boolean,
+        minTextPx: Int,
+        trimFraction: Float,
     ): PreparedBlock? {
         val block = placed.block
         if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return null
@@ -178,7 +198,7 @@ object PageTranslationRenderer {
             color = Color.BLACK
         }
 
-        val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), placed.maxNoBreakSize)
+        val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), minTextPx, placed.maxNoBreakSize)
         val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
 
         var minLineLeft = Float.POSITIVE_INFINITY
@@ -199,7 +219,8 @@ object PageTranslationRenderer {
         val halfLayoutW = layout.width / 2f
         val halfLayoutH = layout.height / 2f
 
-        val trimmedRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
+        // أضيق صندوق حول النص المترجم: كل الجزء الزائد مقصوص من الجهات الأربع
+        val tightRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
             val rectLeft = (-halfLayoutW + minLineLeft - BUBBLE_TRIM_PAD_X).coerceAtLeast(-halfLayoutW)
             val rectRight = (-halfLayoutW + maxLineRight + BUBBLE_TRIM_PAD_X).coerceAtMost(halfLayoutW)
             val rectTop = (-halfLayoutH - BUBBLE_TRIM_PAD_Y).coerceAtLeast(-halfLayoutH)
@@ -208,6 +229,13 @@ object PageTranslationRenderer {
         } else {
             RectF(-halfLayoutW, -halfLayoutH, halfLayoutW, halfLayoutH)
         }
+        // الفقاعة كاملة (صندوق الكتلة) قبل القص؛ ما بينها وبين صندوق النص هو الجزء الزائد
+        val trimmedRect = partlyTrimmed(
+            tight = tightRect,
+            fullHalfW = max(halfLayoutW, width / 2f),
+            fullHalfH = max(halfLayoutH, height / 2f),
+            trimFraction = trimFraction,
+        )
 
         val protectedBounds = BlockBoundsRegistry.get(block)
         val protectedWorldRect = protectedBounds?.let { bounds ->
@@ -243,6 +271,19 @@ object PageTranslationRenderer {
             trimmedRect = trimmedRect,
             protectedRectWorld = protectedWorldRect,
         )
+    }
+
+    /**
+     * Cuts [trimFraction] of the unused space between the whole bubble (half sizes [fullHalfW] and [fullHalfH]
+     * around the centre) and the [tight] box of the text, on each of the four sides separately.
+     * 1 gives [tight], 0 gives the whole bubble.
+     */
+    private fun partlyTrimmed(tight: RectF, fullHalfW: Float, fullHalfH: Float, trimFraction: Float): RectF {
+        val left = -fullHalfW + (tight.left + fullHalfW) * trimFraction
+        val top = -fullHalfH + (tight.top + fullHalfH) * trimFraction
+        val right = fullHalfW - (fullHalfW - tight.right) * trimFraction
+        val bottom = fullHalfH - (fullHalfH - tight.bottom) * trimFraction
+        return RectF(left, top, max(left + MIN_BOX_PX, right), max(top + MIN_BOX_PX, bottom))
     }
 
     private fun drawTrimmedBubble(
@@ -314,7 +355,7 @@ object PageTranslationRenderer {
             val boxWidth = source.width * scale
             var textWidth = boxWidth * (1f - 2f * paddingX)
             val minSize = max(
-                MIN_TEXT_PX.toFloat(),
+                options.minTextPx.toFloat(),
                 options.minSizeFraction * min(source.symWidth, source.symHeight) * scale,
             )
 
@@ -350,7 +391,7 @@ object PageTranslationRenderer {
             }
 
             val limit = maxSizeFor(textWidth, longest).toInt()
-            result.add(Placed(block, paddingX, if (limit >= MIN_TEXT_PX) limit else null))
+            result.add(Placed(block, paddingX, if (limit >= options.minTextPx) limit else null))
         }
         return result
     }
@@ -409,9 +450,10 @@ object PageTranslationRenderer {
         paint: TextPaint,
         width: Int,
         height: Int,
+        minTextPx: Int,
         maxNoBreakSize: Int? = null,
     ): StaticLayout {
-        val low = MIN_TEXT_PX
+        val low = minTextPx
         val sizeLimit = if (maxNoBreakSize != null) min(MAX_TEXT_PX, maxNoBreakSize) else MAX_TEXT_PX
         val high = max(low, min(height, sizeLimit))
         var bestSize = low
