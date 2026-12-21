@@ -58,9 +58,13 @@ class TranslationConfig(
     /** A word of the translation is never cut across lines (see [WordFitOptions]). */
     val wordFit: Boolean = true,
     /** The smallest text size before the box is widened, as a part of the size of the original characters. */
-    val wordFitMinSize: Float = 0.55f,
-    /** How much wider than the original a box may become (1.4 = 40% wider). */
-    val wordFitMaxExpand: Float = 1.4f,
+    val wordFitMinSize: Float = 0.85f,
+    /** How much wider than the original a box may become (1.6 = 60% wider). */
+    val wordFitMaxExpand: Float = 1.6f,
+    /** The smallest size of the translated text, in pixels. */
+    val minTextPx: Int = 18,
+    /** How much of the unused space of a bubble is cut away on each side, from 0 (none) to 1 (all). */
+    val bubbleTrim: Float = 0.5f,
     /** How strongly boxes of text close to each other are joined into one bubble. */
     val merge: MergeOptions = MergeOptions(),
 ) {
@@ -86,6 +90,8 @@ class TranslationConfig(
         minSizeFraction = wordFitMinSize,
         maxExpandFactor = wordFitMaxExpand,
         targetLanguage = settings.to,
+        minTextPx = minTextPx,
+        bubbleTrimFraction = bubbleTrim,
     )
 
     /** The settings with the page language chosen for the manga being processed (when auto language is on). */
@@ -458,8 +464,10 @@ object AiConfig {
             bubbleFirst = p.translateBubbleFirst.get(),
             bubbleFullCoverFraction = p.translateBubbleFullCover.get().coerceIn(30, 100) / 100f,
             wordFit = p.translateWordFit.get(),
-            wordFitMinSize = p.translateWordFitMinSize.get().coerceIn(20, 100) / 100f,
-            wordFitMaxExpand = 1f + p.translateWordFitMaxExpand.get().coerceIn(0, 100) / 100f,
+            wordFitMinSize = p.translateWordFitMinSize.get().coerceIn(40, 200) / 100f,
+            wordFitMaxExpand = 1f + p.translateWordFitMaxExpand.get().coerceIn(0, 150) / 100f,
+            minTextPx = p.translateMinTextPx.get().coerceIn(6, 40),
+            bubbleTrim = p.translateBubbleTrim.get().coerceIn(0, 100) / 100f,
             merge = MergeOptions(
                 gapScale = p.translateMergeGap.get().coerceIn(0, 300) / 100f,
                 alignScale = p.translateMergeAlign.get().coerceIn(50, 200) / 100f,
