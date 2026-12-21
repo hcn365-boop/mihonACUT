@@ -86,16 +86,30 @@ private fun WordFitSection(prefs: AiPrefs) {
         label = stringResource(MR.strings.ai_wordfit_enabled),
         pref = prefs.translateWordFit,
     )
+    // these two are used whether or not words are kept whole
+    val minTextPx by prefs.translateMinTextPx.collectAsState()
+    SliderItem(
+        label = stringResource(MR.strings.ai_wordfit_min_text_px),
+        value = minTextPx,
+        valueRange = MIN_TEXT_PX_RANGE,
+        valueString = "$minTextPx px",
+        onChange = { prefs.translateMinTextPx.set(it) },
+    )
+    PercentSlider(
+        label = stringResource(MR.strings.ai_bubble_trim),
+        pref = prefs.translateBubbleTrim,
+        range = 0..100,
+    )
     if (wordFit) {
         PercentSlider(
             label = stringResource(MR.strings.ai_wordfit_min_size),
             pref = prefs.translateWordFitMinSize,
-            range = 30..100,
+            range = 40..200,
         )
         PercentSlider(
             label = stringResource(MR.strings.ai_wordfit_max_expand),
             pref = prefs.translateWordFitMaxExpand,
-            range = 0..100,
+            range = 0..150,
         )
         Text(
             text = stringResource(MR.strings.ai_wordfit_note),
@@ -181,5 +195,6 @@ private fun PercentSlider(label: String, pref: Preference<Int>, range: IntRange)
     )
 }
 
+private val MIN_TEXT_PX_RANGE = 6..40
 private const val DELAY_STEP_MS = 50
 private const val DELAY_MAX_STEPS = 20
