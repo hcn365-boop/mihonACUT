@@ -78,6 +78,8 @@ class AiPrefs(
     val translateWordFit: Preference<Boolean> = own(base.translateWordFit)
     val translateWordFitMinSize: Preference<Int> = own(base.translateWordFitMinSize)
     val translateWordFitMaxExpand: Preference<Int> = own(base.translateWordFitMaxExpand)
+    val translateMinTextPx: Preference<Int> = own(base.translateMinTextPx)
+    val translateBubbleTrim: Preference<Int> = own(base.translateBubbleTrim)
     val translateMergeGap: Preference<Int> = own(base.translateMergeGap)
     val translateMergeAlign: Preference<Int> = own(base.translateMergeAlign)
     val translateMergeAngle: Preference<Int> = own(base.translateMergeAngle)
@@ -128,6 +130,7 @@ class AiPrefs(
         translateBubbleDetector, translateBubbleFreeText, translateBubbleCovered,
         translateBubbleFirst, translateBubbleFullCover,
         translateWordFit, translateWordFitMinSize, translateWordFitMaxExpand,
+        translateMinTextPx, translateBubbleTrim,
         translateMergeGap, translateMergeAlign, translateMergeAngle,
     )
 
@@ -213,6 +216,8 @@ class AiPrefs(
         reset(translateWordFit)
         reset(translateWordFitMinSize)
         reset(translateWordFitMaxExpand)
+        reset(translateMinTextPx)
+        reset(translateBubbleTrim)
         reset(translateMergeGap)
         reset(translateMergeAlign)
         reset(translateMergeAngle)
@@ -301,6 +306,8 @@ class AiPrefs(
         copy(base.translateWordFit)
         copy(base.translateWordFitMinSize)
         copy(base.translateWordFitMaxExpand)
+        copy(base.translateMinTextPx)
+        copy(base.translateBubbleTrim)
         copy(base.translateMergeGap)
         copy(base.translateMergeAlign)
         copy(base.translateMergeAngle)
