@@ -326,10 +326,16 @@ class ReaderPreferences(
     val translateWordFit: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_word_fit", true)
 
     // Percent of the size of the original characters that the text may shrink to before the box is widened
-    val translateWordFitMinSize: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_min_size", 55)
+    val translateWordFitMinSize: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_min_size", 85)
 
     // Percent of extra width a box may get
-    val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 40)
+    val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 60)
+
+    // Smallest size of the translated text, in pixels, whatever the size of the original text
+    val translateMinTextPx: Preference<Int> = preferenceStore.getInt("pref_translate_min_text_px", 18)
+
+    // Percent of the unused space of a bubble (between its box and the text) that is cut away on each side
+    val translateBubbleTrim: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_trim", 50)
 
     // How strongly boxes of text that are close to each other are joined into one bubble (per manga too)
     // Largest gap, in percent of the usual one
