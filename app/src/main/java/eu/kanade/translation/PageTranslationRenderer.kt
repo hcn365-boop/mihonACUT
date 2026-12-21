@@ -64,7 +64,10 @@ object PageTranslationRenderer {
     private const val MAX_TEXT_PX = 220
 
     /** The part of the width of a box kept empty on each side of the text. */
-    private const val TEXT_PADDING = 0.03f
+    private const val TEXT_PADDING = 0.01f
+
+    /** The part of the height of a box kept empty above and below the text. */
+    private const val TEXT_PADDING_Y = 0.01f
 
     /** Words are measured at this text size; the width grows in proportion to the size. */
     private const val MEASURE_SIZE = 100f
@@ -89,12 +92,6 @@ object PageTranslationRenderer {
     /** Safety margin added around raw ML Kit bounds so no glyph edge is exposed. */
     private const val MLKIT_COVER_PAD_X_FRACTION = 0.35f
     private const val MLKIT_COVER_PAD_Y_FRACTION = 0.25f
-
-    /**
-     * When a detector region covers the block, keep at least this fraction of its height/width
-     * while still allowing trimming of unused margins.
-     */
-    private const val DETECTOR_MIN_COVER_FRACTION = 0.85f
 
     private val whitespace = Regex("\\s+")
 
@@ -173,7 +170,7 @@ object PageTranslationRenderer {
         if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return null
 
         val paddingX = block.width * scale * placed.paddingX
-        val paddingY = block.height * scale * 0.03f
+        val paddingY = block.height * scale * TEXT_PADDING_Y
 
         val left = ((block.x + block.width) * scale - paddingX).coerceAtMost(maxCanvasW)
             .let { rightCandidate ->
@@ -240,13 +237,14 @@ object PageTranslationRenderer {
         val protectedBounds = BlockBoundsRegistry.get(block)
         val protectedWorldRect = protectedBounds?.let { bounds ->
             val raw = bounds.rect
+            // the box of the detector is covered as it is: no shrinking and no extra margin
             val padX = if (bounds.fromDetector) {
-                raw.width() * (1f - DETECTOR_MIN_COVER_FRACTION) * -0.5f
+                0f
             } else {
                 bounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
             }
             val padY = if (bounds.fromDetector) {
-                raw.height() * (1f - DETECTOR_MIN_COVER_FRACTION) * -0.5f
+                0f
             } else {
                 bounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
             }
