@@ -1207,6 +1207,8 @@
     <string name="ai_wordfit_enabled">Never cut a word across lines: the side padding goes first, then the bubble gets wider within the limits below</string>
     <string name="ai_wordfit_min_size">Smallest text before the bubble is widened (of the size of the original characters)</string>
     <string name="ai_wordfit_max_expand">Most a bubble may be widened (extra width)</string>
+    <string name="ai_wordfit_min_text_px">Smallest text size, whatever the size of the original text</string>
+    <string name="ai_bubble_trim">Unused space of the bubble cut away on each side (0% keeps the whole box white, 100% leaves only the text)</string>
     <string name="ai_wordfit_note">Not used when the translation language is written without spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese). A bubble never grows into a neighbouring bubble or past the page edge.</string>
     <string name="ai_merge_title">Joining boxes of text into one bubble</string>
     <string name="ai_merge_gap">Largest gap between two boxes that are joined (100% is the usual)</string>
