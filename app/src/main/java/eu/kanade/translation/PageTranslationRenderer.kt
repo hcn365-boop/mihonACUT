@@ -38,15 +38,23 @@ class WordFitOptions(
     val targetLanguage: TextTranslatorLanguage? = null,
     /** The smallest text size in pixels, whatever the size of the original text. */
     minTextPx: Int = 18,
+    /**
+     * How much of the unused space around the white behind the lines of the translation is cut away, from 0
+     * (nothing: every line is as wide as the box of the block) to 1 (everything: the white hugs the text). It
+     * counts on the left and right of every line, above the first line and below the last one. With 0.5 and
+     * 10 px of unused space above the text, 5 px are cut.
+     */
+    bubbleTrimFraction: Float = 0.5f,
 ) {
     val minSizeFraction: Float = minSizeFraction.coerceIn(0.40f, 2.00f)
     val maxExpandFactor: Float = maxExpandFactor.coerceIn(1.0f, 2.5f)
     val minTextPx: Int = minTextPx.coerceIn(4, 100)
+    val bubbleTrimFraction: Float = bubbleTrimFraction.coerceIn(0f, 1f)
 
     /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
     val signature: String
         get() = "wf2${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
-            "_${this.minTextPx}"
+            "_${this.minTextPx}_${percent(this.bubbleTrimFraction)}"
 
     private fun percent(value: Float) = (value * 100).roundToInt()
 }
@@ -135,6 +143,7 @@ object PageTranslationRenderer {
                 typeface = typeface,
                 boldText = boldText,
                 minTextPx = wordFit.minTextPx,
+                trimFraction = wordFit.bubbleTrimFraction,
             )
         }
 
@@ -159,6 +168,7 @@ object PageTranslationRenderer {
         typeface: Typeface,
         boldText: Boolean,
         minTextPx: Int,
+        trimFraction: Float,
     ): PreparedBlock? {
         val block = placed.block
         if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return null
@@ -192,26 +202,35 @@ object PageTranslationRenderer {
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), minTextPx, placed.maxNoBreakSize)
         val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
 
-        // the white behind each line of the translation, on its own
+        // the white behind each line of the translation, on its own. The unused space between the text and the
+        // box of the block (left and right of every line, above the first line, below the last) is cut by trimFraction
         val halfLayoutW = layout.width / 2f
         val halfLayoutH = layout.height / 2f
+        val fullHalfW = max(halfLayoutW, width / 2f)
+        val fullHalfH = max(halfLayoutH, height / 2f)
         val padX = max(LINE_BG_MIN_PAD_X, layout.paint.textSize * LINE_BG_PAD_X_FRACTION)
+        val visibleLines = (0 until layout.lineCount).filter { lineIdx ->
+            !layout.text.subSequence(layout.getLineStart(lineIdx), layout.getLineEnd(lineIdx)).isBlank()
+        }
         val lineBackgrounds = ArrayList<RectF>()
-        for (lineIdx in 0 until layout.lineCount) {
-            val start = layout.getLineStart(lineIdx)
-            val end = layout.getLineEnd(lineIdx)
-            if (layout.text.subSequence(start, end).isBlank()) continue
+        visibleLines.forEachIndexed { order, lineIdx ->
             val l = min(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
             val r = max(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
-            val lineLeft = -halfLayoutW + l - padX
-            val lineTop = -halfLayoutH + layout.getLineTop(lineIdx) - LINE_BG_PAD_Y
+            val tightLeft = (-halfLayoutW + l - padX).coerceAtLeast(-halfLayoutW)
+            val tightRight = (-halfLayoutW + r + padX).coerceAtMost(halfLayoutW)
+            val tightTop = (-halfLayoutH + layout.getLineTop(lineIdx) - LINE_BG_PAD_Y).coerceAtLeast(-halfLayoutH)
+            val tightBottom = (-halfLayoutH + layout.getLineBottom(lineIdx) + LINE_BG_PAD_Y).coerceAtMost(halfLayoutH)
+
+            val left = -fullHalfW + (tightLeft + fullHalfW) * trimFraction
+            val right = fullHalfW - (fullHalfW - tightRight) * trimFraction
+            val top = if (order == 0) -fullHalfH + (tightTop + fullHalfH) * trimFraction else tightTop
+            val bottom = if (order == visibleLines.lastIndex) {
+                fullHalfH - (fullHalfH - tightBottom) * trimFraction
+            } else {
+                tightBottom
+            }
             lineBackgrounds.add(
-                RectF(
-                    lineLeft,
-                    lineTop,
-                    max(lineLeft + MIN_BOX_PX, -halfLayoutW + r + padX),
-                    max(lineTop + MIN_BOX_PX, -halfLayoutH + layout.getLineBottom(lineIdx) + LINE_BG_PAD_Y),
-                ),
+                RectF(left, top, max(left + MIN_BOX_PX, right), max(top + MIN_BOX_PX, bottom)),
             )
         }
 
