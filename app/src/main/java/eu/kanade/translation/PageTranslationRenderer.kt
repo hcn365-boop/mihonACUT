@@ -236,19 +236,30 @@ object PageTranslationRenderer {
 
         // the white that hides the original text: one box for each of its lines (the whole box if not known)
         val protectedBounds = BlockBoundsRegistry.get(block)
-        val coverRects = protectedBounds?.let { bounds ->
-            val hasLines = bounds.lines.isNotEmpty()
+        val coverRects = if (protectedBounds == null) {
+            // no data about the original text: cover the box of the block rather than leave the text visible
+            listOf(
+                RectF(
+                    max(0f, block.x * scale),
+                    max(0f, block.y * scale),
+                    min(maxCanvasW, (block.x + block.width) * scale),
+                    min(maxCanvasH, (block.y + block.height) * scale),
+                ),
+            )
+        } else {
+            val hasLines = protectedBounds.lines.isNotEmpty()
             // the box of the detector alone is covered as it is: no shrinking and no extra margin
-            val coverPadX = if (bounds.fromDetector && !hasLines) 0f else bounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
-            val coverPadY = if (bounds.fromDetector && !hasLines) 0f else bounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
-            bounds.coverRects.mapNotNull { raw ->
+            val ownBox = protectedBounds.fromDetector && !hasLines
+            val coverPadX = if (ownBox) 0f else protectedBounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
+            val coverPadY = if (ownBox) 0f else protectedBounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
+            protectedBounds.coverRects.mapNotNull { raw ->
                 val l = max(0f, (raw.left - coverPadX) * scale)
                 val t = max(0f, (raw.top - coverPadY) * scale)
                 val r = min(maxCanvasW, (raw.right + coverPadX) * scale)
                 val b = min(maxCanvasH, (raw.bottom + coverPadY) * scale)
                 if (r - l >= MIN_BOX_PX && b - t >= MIN_BOX_PX) RectF(l, t, r, b) else null
             }
-        }.orEmpty()
+        }
 
         return PreparedBlock(
             centerX = left + width / 2f,
