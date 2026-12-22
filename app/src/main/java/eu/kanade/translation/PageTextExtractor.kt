@@ -16,7 +16,6 @@ import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import java.util.Collections
-import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -100,18 +99,40 @@ data class ProtectedBounds(
 }
 
 object BlockBoundsRegistry {
-    private val boundsMap: MutableMap<TranslationBlock, ProtectedBounds> =
-        Collections.synchronizedMap(WeakHashMap())
+    /**
+     * A block is looked up by what it is on the page (its original text and its box), not by the block object.
+     * The translation is written into the block after the OCR, and that changes what the block equals and
+     * hashes to, so a lookup by the block itself finds nothing when the page is drawn.
+     */
+    private data class Key(
+        val text: String,
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val angle: Float,
+    )
+
+    private fun TranslationBlock.key() = Key(text, x, y, width, height, angle)
+
+    private const val MAX_ENTRIES = 4096
+
+    private val boundsMap: MutableMap<Key, ProtectedBounds> = Collections.synchronizedMap(
+        object : LinkedHashMap<Key, ProtectedBounds>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, ProtectedBounds>?): Boolean =
+                size > MAX_ENTRIES
+        },
+    )
 
     fun record(block: TranslationBlock, bounds: ProtectedBounds) {
-        boundsMap[block] = bounds
+        boundsMap[block.key()] = bounds
     }
 
-    fun get(block: TranslationBlock): ProtectedBounds? = boundsMap[block]
+    fun get(block: TranslationBlock): ProtectedBounds? = boundsMap[block.key()]
 
     fun transfer(from: TranslationBlock, to: TranslationBlock, mergedBounds: ProtectedBounds? = null) {
-        val effective = mergedBounds ?: boundsMap[from] ?: return
-        boundsMap[to] = effective
+        val effective = mergedBounds ?: boundsMap[from.key()] ?: return
+        boundsMap[to.key()] = effective
     }
 }
 
