@@ -170,6 +170,7 @@ class PageTextExtractor(
                     isHybrid = false,
                     resolveCollisionsEnabled = true,
                 )
+                attachOriginalLines(page.blocks, boxes)
             }
             OcrMode.PADDLE -> {
                 val image = InputImage.fromBitmap(bitmap, 0)
@@ -208,6 +209,9 @@ class PageTextExtractor(
                 val snapped = snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions, fullCover)
                 val mlBoxesForMerge = snapped.mlKitBoxes
                 val detectorBoxes = missed.detectorBoxes + snapped.detectorBoxes
+
+                // the lines of ML Kit, for the renderer to whiten the original text line by line
+                val mlKitSource = cleanedMlBoxes + missed.mlKitBoxes
 
                 val usePaddleBox = AiConfig.translation?.hybridPaddleBox == true
                 if (usePaddleBox) {
@@ -250,6 +254,7 @@ class PageTextExtractor(
                         imgHeight = bitmap.height.toFloat(),
                     )
                     page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
+                    attachOriginalLines(page.blocks, mlKitSource)
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
@@ -266,10 +271,36 @@ class PageTextExtractor(
                 if (mergedMlBlocks.isEmpty() && detectorBlocks.isEmpty()) return null
 
                 page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, detectorBlocks, paddingFactor, filterOptions)
+                attachOriginalLines(page.blocks, mlKitSource)
             }
         }
 
         return page.takeIf { it.blocks.isNotEmpty() }
+    }
+
+    /**
+     * Gives each final block the ML Kit lines that lie inside its original box, only by place (nothing of the
+     * merge is touched). The renderer whitens these lines one by one instead of the whole box. A line that lies
+     * in several boxes goes to the smallest one; a block that gets no line keeps its whole box.
+     */
+    private fun attachOriginalLines(blocks: List<TranslationBlock>, boxes: List<OcrBox>) {
+        val lines = boxes.flatMap { it.lines }.distinct()
+        if (lines.isEmpty()) return
+        val owners = blocks.mapNotNull { block -> BlockBoundsRegistry.get(block)?.let { block to it } }
+        if (owners.isEmpty()) return
+
+        val perBlock = HashMap<TranslationBlock, MutableList<RectF>>()
+        for (line in lines) {
+            val owner = owners
+                .filter { (_, bounds) -> bounds.rect.contains(line.centerX(), line.centerY()) }
+                .minByOrNull { (_, bounds) -> bounds.rect.width() * bounds.rect.height() }
+                ?: continue
+            perBlock.getOrPut(owner.first) { ArrayList() }.add(line)
+        }
+        for ((block, blockLines) in perBlock) {
+            val bounds = BlockBoundsRegistry.get(block) ?: continue
+            BlockBoundsRegistry.record(block, bounds.copy(lines = blockLines))
+        }
     }
 
     private class MissedBoxes(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
@@ -501,7 +532,6 @@ class PageTextExtractor(
                     symHeight = only.symHeight,
                     angle = only.angle,
                     isDetectorRegion = true,
-                    lines = only.lines,
                 ),
             )
         }
@@ -599,7 +629,6 @@ class PageTextExtractor(
                                     y = startY + box.y,
                                     angle = mlBox.angle,
                                     isDetectorRegion = mlBox.isDetectorRegion,
-                                    lines = mlBox.lines,
                                 )
                             }
                         } catch (e: Exception) {
@@ -885,7 +914,6 @@ class PageTextExtractor(
                 symWidth = sw,
                 symHeight = sh,
                 angle = angle,
-                lines = lines,
             ),
         )
         return block
@@ -1341,12 +1369,6 @@ internal object TextBlockMerger {
             boundsB != null -> RectF(boundsB.rect)
             else -> RectF(minX, minY, maxX, maxY)
         }
-        // if either part knows its lines, the lines of both are kept (a part without lines gives its whole box)
-        val mergedLines = if (boundsA?.lines.isNullOrEmpty() && boundsB?.lines.isNullOrEmpty()) {
-            emptyList()
-        } else {
-            (boundsA?.coverRects ?: emptyList()) + (boundsB?.coverRects ?: emptyList())
-        }
         BlockBoundsRegistry.record(
             merged,
             ProtectedBounds(
@@ -1355,7 +1377,6 @@ internal object TextBlockMerger {
                 symWidth = merged.symWidth,
                 symHeight = merged.symHeight,
                 angle = merged.angle,
-                lines = mergedLines,
             ),
         )
         return merged
