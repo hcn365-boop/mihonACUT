@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  * 1. the text size is limited so the longest word fits the width of the box;
  * 2. if that makes the text smaller than the smallest readable size, the side padding of the box is removed;
  * 3. if that is not enough, the box becomes wider, within clear limits (the maximum, the edges of the page and
- *    the neighbouring boxes), and the white area that hides the original text grows with it.
+ *    the neighbouring boxes), and the white behind each line of the translation follows it.
  * Nothing of this is used when the translation language is written without spaces ([targetLanguage]).
  */
 class WordFitOptions(
@@ -38,22 +38,15 @@ class WordFitOptions(
     val targetLanguage: TextTranslatorLanguage? = null,
     /** The smallest text size in pixels, whatever the size of the original text. */
     minTextPx: Int = 18,
-    /**
-     * How much of the unused part of the bubble is cut away on each of the four sides, from 0 (nothing: the
-     * whole box of the block stays white) to 1 (everything: the white hugs the text). With 0.5 and 10 px of
-     * unused space above the text, 5 px are cut.
-     */
-    bubbleTrimFraction: Float = 0.5f,
 ) {
     val minSizeFraction: Float = minSizeFraction.coerceIn(0.40f, 2.00f)
     val maxExpandFactor: Float = maxExpandFactor.coerceIn(1.0f, 2.5f)
     val minTextPx: Int = minTextPx.coerceIn(4, 100)
-    val bubbleTrimFraction: Float = bubbleTrimFraction.coerceIn(0f, 1f)
 
     /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
     val signature: String
-        get() = "wf${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
-            "_${this.minTextPx}_${percent(this.bubbleTrimFraction)}"
+        get() = "wf2${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
+            "_${this.minTextPx}"
 
     private fun percent(value: Float) = (value * 100).roundToInt()
 }
@@ -85,9 +78,10 @@ object PageTranslationRenderer {
     /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
     private const val VERTICAL_ANGLE = 85f
 
-    /** Small trim/padding around the fitted text box after shrinking from all 4 sides. */
-    private const val BUBBLE_TRIM_PAD_X = 2f
-    private const val BUBBLE_TRIM_PAD_Y = 2f
+    /** The white behind a line of the translation: this part of the text size on its left and right (at least 2 px). */
+    private const val LINE_BG_PAD_X_FRACTION = 0.12f
+    private const val LINE_BG_MIN_PAD_X = 2f
+    private const val LINE_BG_PAD_Y = 1f
 
     /** Safety margin added around raw ML Kit bounds so no glyph edge is exposed. */
     private const val MLKIT_COVER_PAD_X_FRACTION = 0.35f
@@ -100,8 +94,10 @@ object PageTranslationRenderer {
         val centerY: Float,
         val angle: Float,
         val layout: StaticLayout,
-        val trimmedRect: RectF,
-        val protectedRectWorld: RectF?,
+        /** The white behind each line of the translation, around the centre of the block (before rotating). */
+        val lineBackgrounds: List<RectF>,
+        /** The white that hides the original text, one box for each of its lines (page pixels of the output). */
+        val coverRects: List<RectF>,
     )
 
     fun render(
@@ -139,16 +135,15 @@ object PageTranslationRenderer {
                 typeface = typeface,
                 boldText = boldText,
                 minTextPx = wordFit.minTextPx,
-                trimFraction = wordFit.bubbleTrimFraction,
             )
         }
 
-        // 1. رسم الصندوق الأبيض المتّحد مع حدود ML Kit / BubbleDetector لحماية الجهات الأربع
+        // 1. مسح النص الأصلي سطرًا سطرًا (أسطر ML Kit) ثم خلفية بيضاء لكل سطر من النص المترجم
         for (item in prepared) {
-            drawTrimmedBubble(canvas, item, fillPaint)
+            drawBackgrounds(canvas, item, fillPaint)
         }
 
-        // 2. رسم النص المترجم فوق الفقاعة
+        // 2. رسم النص المترجم فوق الخلفيات
         for (item in prepared) {
             drawTranslatedText(canvas, item)
         }
@@ -164,7 +159,6 @@ object PageTranslationRenderer {
         typeface: Typeface,
         boldText: Boolean,
         minTextPx: Int,
-        trimFraction: Float,
     ): PreparedBlock? {
         val block = placed.block
         if (maxCanvasW < MIN_BOX_PX || maxCanvasH < MIN_BOX_PX) return null
@@ -198,107 +192,71 @@ object PageTranslationRenderer {
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), minTextPx, placed.maxNoBreakSize)
         val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
 
-        var minLineLeft = Float.POSITIVE_INFINITY
-        var maxLineRight = Float.NEGATIVE_INFINITY
-        var hasVisibleLine = false
-
+        // the white behind each line of the translation, on its own
+        val halfLayoutW = layout.width / 2f
+        val halfLayoutH = layout.height / 2f
+        val padX = max(LINE_BG_MIN_PAD_X, layout.paint.textSize * LINE_BG_PAD_X_FRACTION)
+        val lineBackgrounds = ArrayList<RectF>()
         for (lineIdx in 0 until layout.lineCount) {
             val start = layout.getLineStart(lineIdx)
             val end = layout.getLineEnd(lineIdx)
             if (layout.text.subSequence(start, end).isBlank()) continue
-            hasVisibleLine = true
-            val l = layout.getLineLeft(lineIdx)
-            val r = layout.getLineRight(lineIdx)
-            minLineLeft = min(minLineLeft, min(l, r))
-            maxLineRight = max(maxLineRight, max(l, r))
+            val l = min(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
+            val r = max(layout.getLineLeft(lineIdx), layout.getLineRight(lineIdx))
+            val lineLeft = -halfLayoutW + l - padX
+            val lineTop = -halfLayoutH + layout.getLineTop(lineIdx) - LINE_BG_PAD_Y
+            lineBackgrounds.add(
+                RectF(
+                    lineLeft,
+                    lineTop,
+                    max(lineLeft + MIN_BOX_PX, -halfLayoutW + r + padX),
+                    max(lineTop + MIN_BOX_PX, -halfLayoutH + layout.getLineBottom(lineIdx) + LINE_BG_PAD_Y),
+                ),
+            )
         }
 
-        val halfLayoutW = layout.width / 2f
-        val halfLayoutH = layout.height / 2f
-
-        // أضيق صندوق حول النص المترجم: كل الجزء الزائد مقصوص من الجهات الأربع
-        val tightRect = if (hasVisibleLine && minLineLeft.isFinite() && maxLineRight.isFinite()) {
-            val rectLeft = (-halfLayoutW + minLineLeft - BUBBLE_TRIM_PAD_X).coerceAtLeast(-halfLayoutW)
-            val rectRight = (-halfLayoutW + maxLineRight + BUBBLE_TRIM_PAD_X).coerceAtMost(halfLayoutW)
-            val rectTop = (-halfLayoutH - BUBBLE_TRIM_PAD_Y).coerceAtLeast(-halfLayoutH)
-            val rectBottom = (halfLayoutH + BUBBLE_TRIM_PAD_Y).coerceAtMost(halfLayoutH)
-            RectF(rectLeft, rectTop, max(rectLeft + MIN_BOX_PX, rectRight), max(rectTop + MIN_BOX_PX, rectBottom))
-        } else {
-            RectF(-halfLayoutW, -halfLayoutH, halfLayoutW, halfLayoutH)
-        }
-        // الفقاعة كاملة (صندوق الكتلة) قبل القص؛ ما بينها وبين صندوق النص هو الجزء الزائد
-        val trimmedRect = partlyTrimmed(
-            tight = tightRect,
-            fullHalfW = max(halfLayoutW, width / 2f),
-            fullHalfH = max(halfLayoutH, height / 2f),
-            trimFraction = trimFraction,
-        )
-
+        // the white that hides the original text: one box for each of its lines (the whole box if not known)
         val protectedBounds = BlockBoundsRegistry.get(block)
-        val protectedWorldRect = protectedBounds?.let { bounds ->
-            val raw = bounds.rect
-            // the box of the detector is covered as it is: no shrinking and no extra margin
-            val padX = if (bounds.fromDetector) {
-                0f
-            } else {
-                bounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
+        val coverRects = protectedBounds?.let { bounds ->
+            val hasLines = bounds.lines.isNotEmpty()
+            // the box of the detector alone is covered as it is: no shrinking and no extra margin
+            val coverPadX = if (bounds.fromDetector && !hasLines) 0f else bounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
+            val coverPadY = if (bounds.fromDetector && !hasLines) 0f else bounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
+            bounds.coverRects.mapNotNull { raw ->
+                val l = max(0f, (raw.left - coverPadX) * scale)
+                val t = max(0f, (raw.top - coverPadY) * scale)
+                val r = min(maxCanvasW, (raw.right + coverPadX) * scale)
+                val b = min(maxCanvasH, (raw.bottom + coverPadY) * scale)
+                if (r - l >= MIN_BOX_PX && b - t >= MIN_BOX_PX) RectF(l, t, r, b) else null
             }
-            val padY = if (bounds.fromDetector) {
-                0f
-            } else {
-                bounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
-            }
-
-            val l = max(0f, (raw.left - padX) * scale)
-            val t = max(0f, (raw.top - padY) * scale)
-            val r = min(maxCanvasW, (raw.right + padX) * scale)
-            val b = min(maxCanvasH, (raw.bottom + padY) * scale)
-
-            if (r - l >= MIN_BOX_PX && b - t >= MIN_BOX_PX) {
-                RectF(l, t, r, b)
-            } else {
-                null
-            }
-        }
+        }.orEmpty()
 
         return PreparedBlock(
             centerX = left + width / 2f,
             centerY = top + height / 2f,
             angle = angle,
             layout = layout,
-            trimmedRect = trimmedRect,
-            protectedRectWorld = protectedWorldRect,
+            lineBackgrounds = lineBackgrounds,
+            coverRects = coverRects,
         )
     }
 
-    /**
-     * Cuts [trimFraction] of the unused space between the whole bubble (half sizes [fullHalfW] and [fullHalfH]
-     * around the centre) and the [tight] box of the text, on each of the four sides separately.
-     * 1 gives [tight], 0 gives the whole bubble.
-     */
-    private fun partlyTrimmed(tight: RectF, fullHalfW: Float, fullHalfH: Float, trimFraction: Float): RectF {
-        val left = -fullHalfW + (tight.left + fullHalfW) * trimFraction
-        val top = -fullHalfH + (tight.top + fullHalfH) * trimFraction
-        val right = fullHalfW - (fullHalfW - tight.right) * trimFraction
-        val bottom = fullHalfH - (fullHalfH - tight.bottom) * trimFraction
-        return RectF(left, top, max(left + MIN_BOX_PX, right), max(top + MIN_BOX_PX, bottom))
-    }
-
-    private fun drawTrimmedBubble(
+    /** Hides the original text line by line, then puts a white background behind each line of the translation. */
+    private fun drawBackgrounds(
         canvas: Canvas,
         item: PreparedBlock,
         fillPaint: Paint,
     ) {
-        // 1. غطاء الحد الأدنى المعتمد على ML Kit / BubbleDetector لضمان عدم كشف الحروف الأصلية
-        item.protectedRectWorld?.let { rawCover ->
-            canvas.drawRect(rawCover, fillPaint)
+        for (cover in item.coverRects) {
+            canvas.drawRect(cover, fillPaint)
         }
 
-        // 2. الصندوق المُقلّص حول النص المترجم (يغطي أي توسّع للنص خارج الحدود الأصلية)
         canvas.save()
         canvas.translate(item.centerX, item.centerY)
         if (item.angle != 0f) canvas.rotate(item.angle)
-        canvas.drawRect(item.trimmedRect, fillPaint)
+        for (background in item.lineBackgrounds) {
+            canvas.drawRect(background, fillPaint)
+        }
         canvas.restore()
     }
 
