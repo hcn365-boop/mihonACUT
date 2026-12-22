@@ -47,7 +47,15 @@ class OcrBox(
     val symHeight: Float = PageTextExtractor.DEFAULT_SYMBOL,
     val angle: Float = 0f,
     val isDetectorRegion: Boolean = false,
+    /** The boxes of the text lines that ML Kit found in this box (page pixels); empty when not known. */
+    val lines: List<RectF> = emptyList(),
 ) {
+    internal fun shifted(dx: Float, dy: Float): OcrBox = copy(
+        x = x + dx,
+        y = y + dy,
+        lines = lines.map { RectF(it).apply { offset(dx, dy) } },
+    )
+
     internal fun copy(
         text: String = this.text,
         x: Float = this.x,
@@ -58,6 +66,7 @@ class OcrBox(
         symHeight: Float = this.symHeight,
         angle: Float = this.angle,
         isDetectorRegion: Boolean = this.isDetectorRegion,
+        lines: List<RectF> = this.lines,
     ) = OcrBox(
         text = text,
         x = x,
@@ -68,6 +77,7 @@ class OcrBox(
         symHeight = symHeight,
         angle = angle,
         isDetectorRegion = isDetectorRegion,
+        lines = lines,
     )
 }
 
@@ -81,7 +91,13 @@ data class ProtectedBounds(
     val symWidth: Float,
     val symHeight: Float,
     val angle: Float,
-)
+    /** The boxes of the text lines of the original text; empty when only the whole box is known. */
+    val lines: List<RectF> = emptyList(),
+) {
+    /** The rectangles that hide the original text: its lines, or the whole box when no lines are known. */
+    val coverRects: List<RectF>
+        get() = if (lines.isEmpty()) listOf(rect) else lines
+}
 
 object BlockBoundsRegistry {
     private val boundsMap: MutableMap<TranslationBlock, ProtectedBounds> =
@@ -379,7 +395,7 @@ class PageTextExtractor(
         return try {
             crop = Bitmap.createBitmap(bitmap, startX, startY, cropW, cropH)
             val boxes = runMlKitOnBitmap(crop, offsetY = 0f, isLongPage = false)
-                .map { it.copy(x = it.x + startX, y = it.y + startY) }
+                .map { it.shifted(startX.toFloat(), startY.toFloat()) }
             val inside = boxes.filter {
                 val cx = it.x + it.width / 2f
                 val cy = it.y + it.height / 2f
@@ -485,6 +501,7 @@ class PageTextExtractor(
                     symHeight = only.symHeight,
                     angle = only.angle,
                     isDetectorRegion = true,
+                    lines = only.lines,
                 ),
             )
         }
@@ -582,6 +599,7 @@ class PageTextExtractor(
                                     y = startY + box.y,
                                     angle = mlBox.angle,
                                     isDetectorRegion = mlBox.isDetectorRegion,
+                                    lines = mlBox.lines,
                                 )
                             }
                         } catch (e: Exception) {
@@ -647,7 +665,7 @@ class PageTextExtractor(
         return try {
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
             mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
-                if (offsetY != 0f) box.copy(y = box.y + offsetY) else box
+                if (offsetY != 0f) box.shifted(0f, offsetY) else box
             }
         } finally {
             if (filteredBitmap !== sourceBitmap && !filteredBitmap.isRecycled) {
@@ -815,6 +833,15 @@ class PageTextExtractor(
             val newHeight = height * scale
             val newX = bounds.left.toFloat() - (newWidth - width) / 2f
             val newY = bounds.top.toFloat() - (newHeight - height) / 2f
+            // each line is scaled around its own centre, so it stays where it is
+            val lineRects = block.lines.mapNotNull { textLine ->
+                val box = textLine.boundingBox ?: return@mapNotNull null
+                val halfW = box.width() * scale / 2f
+                val halfH = box.height() * scale / 2f
+                val cx = box.exactCenterX()
+                val cy = box.exactCenterY()
+                RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+            }
             OcrBox(
                 text = block.text,
                 x = newX,
@@ -825,6 +852,7 @@ class PageTextExtractor(
                 symHeight = symbol?.height()?.toFloat() ?: DEFAULT_SYMBOL,
                 angle = line?.angle ?: 0f,
                 isDetectorRegion = false,
+                lines = lineRects,
             )
         }
     }
@@ -857,6 +885,7 @@ class PageTextExtractor(
                 symWidth = sw,
                 symHeight = sh,
                 angle = angle,
+                lines = lines,
             ),
         )
         return block
@@ -1312,6 +1341,12 @@ internal object TextBlockMerger {
             boundsB != null -> RectF(boundsB.rect)
             else -> RectF(minX, minY, maxX, maxY)
         }
+        // if either part knows its lines, the lines of both are kept (a part without lines gives its whole box)
+        val mergedLines = if (boundsA?.lines.isNullOrEmpty() && boundsB?.lines.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            (boundsA?.coverRects ?: emptyList()) + (boundsB?.coverRects ?: emptyList())
+        }
         BlockBoundsRegistry.record(
             merged,
             ProtectedBounds(
@@ -1320,6 +1355,7 @@ internal object TextBlockMerger {
                 symWidth = merged.symWidth,
                 symHeight = merged.symHeight,
                 angle = merged.angle,
+                lines = mergedLines,
             ),
         )
         return merged
