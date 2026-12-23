@@ -77,7 +77,10 @@ object BubbleDetector {
     /** @return the boxes found on the page, or an empty list if the model file is missing or fails */
     suspend fun detect(context: Context, bitmap: Bitmap): List<Box> = withContext(Dispatchers.Default) {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
-        val (env, activeSession, name) = openSession(context) ?: return@withContext emptyList()
+        val opened = PipelineTrace.step("detector.open", { if (it == null) "unavailable" else "ready" }) {
+            openSession(context)
+        } ?: return@withContext emptyList()
+        val (env, activeSession, name) = opened
 
         val width = bitmap.width
         val height = bitmap.height
@@ -90,12 +93,22 @@ object BubbleDetector {
 
         val startMs = SystemClock.elapsedRealtime()
         val all = ArrayList<Box>()
+        // milliseconds spent on the preparation of the pieces, on the model, and on reading its output
+        val times = LongArray(3)
         for (offset in offsets) {
             val left = if (height >= width) 0 else offset
             val top = if (height >= width) offset else 0
-            all.addAll(detectPiece(env, activeSession, name, bitmap, left, top, side))
+            all.addAll(detectPiece(env, activeSession, name, bitmap, left, top, side, times))
         }
-        val result = nonMaxSuppression(all)
+        val result = PipelineTrace.step("detector.nms", { "${all.size} -> ${it.size} boxes" }) {
+            nonMaxSuppression(all)
+        }
+        PipelineTrace.note(
+            "detector.pieces",
+            "page=${width}x$height pieces=${offsets.size} preprocess=${times[0]}ms " +
+                "inference=${times[1]}ms decode=${times[2]}ms",
+            times[0] + times[1] + times[2],
+        )
         logcat(LogPriority.DEBUG) {
             "[Perf] BubbleDetector: ${offsets.size} pieces, ${result.size} boxes, " +
                 "took ${SystemClock.elapsedRealtime() - startMs}ms"
@@ -126,9 +139,11 @@ object BubbleDetector {
         left: Int,
         top: Int,
         side: Int,
+        times: LongArray,
     ): List<Box> {
         var piece: Bitmap? = null
         var scaled: Bitmap? = null
+        val stopwatch = PipelineTrace.stopwatch()
         try {
             piece = Bitmap.createBitmap(bitmap, left, top, side, side)
             // The piece is a square, so it fills the whole input and nothing is padded.
@@ -146,6 +161,7 @@ object BubbleDetector {
                 data[2 * plane + i] = ((pixel shr 16) and 0xFF).toFloat() // red
             }
 
+            times[0] += stopwatch.lap()
             val shape = longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
             val values = OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).use { input ->
                 activeSession.run(mapOf(inputName to input)).use { result ->
@@ -153,7 +169,10 @@ object BubbleDetector {
                     FloatArray(output.remaining()).also { output.get(it) }
                 }
             }
-            return decode(values, scale, left, top, bitmap.width, bitmap.height)
+            times[1] += stopwatch.lap()
+            val boxes = decode(values, scale, left, top, bitmap.width, bitmap.height)
+            times[2] += stopwatch.lap()
+            return boxes
         } finally {
             if (scaled != null && scaled !== piece && !scaled.isRecycled) scaled.recycle()
             if (piece != null && piece !== bitmap && !piece.isRecycled) piece.recycle()
