@@ -25,9 +25,17 @@ class OcrSession private constructor(
     mode: OcrMode,
 ) : Closeable {
 
-    private val mlKitEngine = lazy { MlKitTextRecognizer(language) }
-    private val paddleEngine = lazy { PaddleTextRecognizer(appContext, language) }
-    private val hybridEngine = lazy { HybridTextRecognizer(appContext, language) }
+    // the engines are made when first used: the time it takes is written to the trace
+    private val mlKitEngine = lazy { traced("ML Kit") { MlKitTextRecognizer(language) } }
+    private val paddleEngine = lazy { traced("Paddle") { PaddleTextRecognizer(appContext, language) } }
+    private val hybridEngine = lazy { traced("Hybrid (Paddle crops)") { HybridTextRecognizer(appContext, language) } }
+
+    private fun <T> traced(name: String, create: () -> T): T {
+        val stopwatch = PipelineTrace.stopwatch()
+        val engine = create()
+        PipelineTrace.event("engine init $name language=${language.name} took ${stopwatch.lap()}ms")
+        return engine
+    }
 
     private val effectiveMode = resolveEffectiveMode(appContext, language, mode)
 
