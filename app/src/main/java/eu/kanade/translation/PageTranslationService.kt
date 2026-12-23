@@ -56,12 +56,16 @@ object PageTranslationService {
     ) {
         val done = CompletableDeferred<PageTranslation?>()
         val chars: Int = page.blocks.sumOf { it.text.length }
+        val createdNs: Long = System.nanoTime()
     }
 
     private sealed interface Prepared {
         class Ready(val page: PageTranslation?) : Prepared
         class Waiting(val entry: Pending) : Prepared
     }
+
+    private const val TRACE_ID_LENGTH = 8
+    private const val NS_PER_MS = 1_000_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ocrMutex = Mutex()
@@ -164,6 +168,19 @@ object PageTranslationService {
         ocrMode: OcrMode,
         imageHash: String,
         loadBitmap: () -> Bitmap?,
+    ): Prepared = PipelineTrace.page(
+        id = imageHash.take(TRACE_ID_LENGTH),
+        title = "mode=${ocrMode.name} from=${settings.from.name}",
+    ) {
+        prepareUntraced(context, settings, ocrMode, imageHash, loadBitmap)
+    }
+
+    private suspend fun prepareUntraced(
+        context: Context,
+        settings: TranslatorSettings,
+        ocrMode: OcrMode,
+        imageHash: String,
+        loadBitmap: () -> Bitmap?,
     ): Prepared {
         val translationConfig = AiConfig.translation
         val resolvedAuto = translationConfig?.let { cfg ->
@@ -205,7 +222,10 @@ object PageTranslationService {
         val targetLangCode = effectiveInitialSettings.to.name
         val translationName = "${ocrName}_lang_${targetLangCode}_${TranslationStore.key(effectiveInitialSettings.to.name, effectiveInitialSettings.engine.name, effectiveInitialSettings.model, filter?.signature.orEmpty())}"
 
-        TranslationStore.load(context, Kind.TRANSLATED, translationName)?.let {
+        val storedTranslation = PipelineTrace.step("cache.translated", { if (it != null) "hit" else "miss" }) {
+            TranslationStore.load(context, Kind.TRANSLATED, translationName)
+        }
+        storedTranslation?.let {
             return Prepared.Ready(it.takeIf { page -> page.blocks.isNotEmpty() })
         }
         synchronized(pendingLock) { pending[translationName] }?.let { return Prepared.Waiting(it) }
@@ -214,31 +234,60 @@ object PageTranslationService {
         val confirm = translationConfig?.auto?.confirmPerPage == true && !isDefinitive
 
         // A stored OCR result is read without the lock: it must not wait for the OCR of another page.
-        val ocrPage = TranslationStore.load(context, Kind.OCR, ocrName) ?: ocrMutex.withLock {
-            TranslationStore.load(context, Kind.OCR, ocrName) ?: run {
-                val bitmap = loadBitmap() ?: return Prepared.Ready(null)
-                var language = effectiveInitialSettings.from
-                var found = session(context, language, ocrMode).extractor.extract(bitmap)
-                if (confirm && found != null) {
-                    val detected = OcrLanguageCheck.detect(found.blocks.joinToString("\n") { it.text })
-                    if (detected != null && detected != language) {
-                        // The text is in another language than expected: read the page again with the right one.
-                        val again = session(context, detected, ocrMode).extractor.extract(bitmap)
-                        if (again != null) {
-                            found = again
-                            language = detected
+        val storedOcr = PipelineTrace.step("cache.ocr", { if (it != null) "hit" else "miss" }) {
+            TranslationStore.load(context, Kind.OCR, ocrName)
+        }
+        val ocrPage = storedOcr ?: run {
+            val waitStartNs = System.nanoTime()
+            ocrMutex.withLock {
+                PipelineTrace.note(
+                    "ocr.mutex.wait",
+                    "time spent waiting for the page being read before this one",
+                    (System.nanoTime() - waitStartNs) / NS_PER_MS,
+                )
+                TranslationStore.load(context, Kind.OCR, ocrName) ?: run {
+                    val bitmap = PipelineTrace.step("load.bitmap", { "${it?.width}x${it?.height}" }) {
+                        loadBitmap()
+                    } ?: return Prepared.Ready(null)
+                    var language = effectiveInitialSettings.from
+                    val firstSession = PipelineTrace.step("ocr.session") { session(context, language, ocrMode) }
+                    var found = PipelineTrace.step("ocr.extract", { "blocks=${it?.blocks?.size ?: 0}" }) {
+                        firstSession.extractor.extract(bitmap)
+                    }
+                    if (confirm && found != null) {
+                        val readText = found.blocks.joinToString("\n") { it.text }
+                        val detected = PipelineTrace.step("ocr.langcheck", { "language=${it?.name}" }) {
+                            OcrLanguageCheck.detect(readText)
+                        }
+                        if (detected != null && detected != language) {
+                            // The text is in another language than expected: read the page again with the right one.
+                            val againSession = session(context, detected, ocrMode)
+                            val again = PipelineTrace.step("ocr.extract.again", { "blocks=${it?.blocks?.size ?: 0}" }) {
+                                againSession.extractor.extract(bitmap)
+                            }
+                            if (again != null) {
+                                found = again
+                                language = detected
+                            }
                         }
                     }
+                    PipelineTrace.step("store.save.ocr") {
+                        TranslationStore.saveText(context, Kind.LANGUAGE, ocrName, language.name)
+                        val result = found ?: PageTranslation(
+                            imgWidth = bitmap.width.toFloat(),
+                            imgHeight = bitmap.height.toFloat(),
+                        )
+                        TranslationStore.save(context, Kind.OCR, ocrName, result)
+                        result
+                    }
                 }
-                TranslationStore.saveText(context, Kind.LANGUAGE, ocrName, language.name)
-                val result = found ?: PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
-                TranslationStore.save(context, Kind.OCR, ocrName, result)
-                result
             }
         }
 
         // Remove the bubbles the filters do not want. The stored OCR result itself is not changed.
-        val page = if (filter != null) PageFilter.apply(ocrPage, filter) else ocrPage
+        val page = PipelineTrace.step("filter", { "blocks=${it.blocks.size}" }) {
+            if (filter != null) PageFilter.apply(ocrPage, filter) else ocrPage
+        }
         if (page.blocks.isEmpty()) {
             TranslationStore.save(context, Kind.TRANSLATED, translationName, page)
             return Prepared.Ready(null)
@@ -257,6 +306,7 @@ object PageTranslationService {
         val entry = synchronized(pendingLock) {
             pending.getOrPut(translationName) { Pending(context, translationName, page, effective) }
         }
+        PipelineTrace.note("queued.for.translation", "blocks=${page.blocks.size} chars=${entry.chars}")
         return Prepared.Waiting(entry)
     }
 
@@ -343,18 +393,35 @@ object PageTranslationService {
     private suspend fun translateChunk(settings: TranslatorSettings, chunk: List<Pending>) {
         val pages = LinkedHashMap<String, PageTranslation>()
         chunk.forEach { pages[it.name] = it.page }
+        val startNs = System.nanoTime()
+        // how long the oldest page of the request waited for it (the batch limits and the other requests)
+        val queuedMs = chunk.maxOf { (startNs - it.createdNs) / NS_PER_MS }
         try {
-            translator(settings).translate(pages)
+            val activeTranslator = translator(settings)
+            val builtNs = System.nanoTime()
+            activeTranslator.translate(pages)
+            val requestedNs = System.nanoTime()
             chunk.forEach {
                 TranslationStore.save(it.context, Kind.TRANSLATED, it.name, it.page)
                 it.done.complete(it.page)
             }
+            val savedNs = System.nanoTime()
+            PipelineTrace.event(
+                "translate pages=${chunk.joinToString(",") { it.name.take(TRACE_ID_LENGTH) }} " +
+                    "blocks=${chunk.sumOf { it.page.blocks.size }} chars=${chunk.sumOf { it.chars }} " +
+                    "engine=${settings.engine.name} queued=${queuedMs}ms build=${(builtNs - startNs) / NS_PER_MS}ms " +
+                    "request=${(requestedNs - builtNs) / NS_PER_MS}ms save=${(savedNs - requestedNs) / NS_PER_MS}ms",
+            )
         } catch (e: CancellationException) {
             chunk.forEach { it.done.cancel() }
             throw e
         } catch (e: Throwable) {
             // The pages stay untranslated and are tried again when they are opened.
             logcat(LogPriority.ERROR, e)
+            PipelineTrace.event(
+                "translate FAILED pages=${chunk.joinToString(",") { it.name.take(TRACE_ID_LENGTH) }} " +
+                    "after ${(System.nanoTime() - startNs) / NS_PER_MS}ms: ${e.javaClass.simpleName}",
+            )
             chunk.forEach { it.done.completeExceptionally(e) }
         }
     }
