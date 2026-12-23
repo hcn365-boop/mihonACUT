@@ -16,6 +16,7 @@ import eu.kanade.translation.ChapterTranslationFile
 import eu.kanade.translation.MangaTranslationContext
 import eu.kanade.translation.PageTranslationRenderer
 import eu.kanade.translation.PageTranslationService
+import eu.kanade.translation.PipelineTrace
 import eu.kanade.translation.TranslationStore
 import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.translator.TranslatorSettings
@@ -244,6 +245,7 @@ object PageColorizer {
         } finally {
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             logcat(LogPriority.DEBUG) { "[Perf] END   -> $name (${elapsedMs}ms)" }
+            PipelineTrace.event("colorize $name ${elapsedMs}ms")
         }
     }
 
