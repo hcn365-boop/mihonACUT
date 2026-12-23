@@ -16,6 +16,7 @@ import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -178,56 +179,82 @@ class PageTextExtractor(
         val filterOptions = AiConfig.translation?.filter
         val page = PageTranslation(imgWidth = bitmap.width.toFloat(), imgHeight = bitmap.height.toFloat())
         val isHybridMode = (mode == OcrMode.HYBRID)
+        PipelineTrace.note(
+            "ocr.input",
+            "${bitmap.width}x${bitmap.height} mode=${mode.name} workers=$workerPermits",
+        )
 
         when (mode) {
             OcrMode.MLKIT -> {
-                val boxes = extractMlKitBoxesWithFilter(bitmap)
+                val boxes = tracedFullPage(bitmap)
                 if (boxes.isEmpty()) return null
-                page.blocks = TextBlockMerger.merge(
-                    blocks = boxes.map { it.toBlock() },
-                    imgWidth = bitmap.width.toFloat(),
-                    imgHeight = bitmap.height.toFloat(),
-                    collisionPaddingFactor = paddingFactor,
-                    isHybrid = false,
-                    resolveCollisionsEnabled = true,
-                )
-                attachOriginalLines(page.blocks, boxes)
+                page.blocks = PipelineTrace.step("ocr.merge", { "blocks=${it.size}" }) {
+                    TextBlockMerger.merge(
+                        blocks = boxes.map { it.toBlock() },
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                        isHybrid = false,
+                        resolveCollisionsEnabled = true,
+                    )
+                }
+                PipelineTrace.step("ocr.attachLines") { attachOriginalLines(page.blocks, boxes) }
             }
             OcrMode.PADDLE -> {
                 val image = InputImage.fromBitmap(bitmap, 0)
-                val boxes = paddleBoxes(image)
+                val boxes = PipelineTrace.step("ocr.paddle.fullpage", { "boxes=${it.size}" }) { paddleBoxes(image) }
                 if (boxes.isEmpty()) return null
-                page.blocks = TextBlockMerger.merge(
-                    blocks = boxes.map { it.toBlock() },
-                    imgWidth = bitmap.width.toFloat(),
-                    imgHeight = bitmap.height.toFloat(),
-                    collisionPaddingFactor = paddingFactor,
-                    isHybrid = false,
-                    resolveCollisionsEnabled = true,
-                )
+                page.blocks = PipelineTrace.step("ocr.merge", { "blocks=${it.size}" }) {
+                    TextBlockMerger.merge(
+                        blocks = boxes.map { it.toBlock() },
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                        isHybrid = false,
+                        resolveCollisionsEnabled = true,
+                    )
+                }
             }
             OcrMode.HYBRID -> {
                 val bubbleFirst = AiConfig.translation?.bubbleFirst == true
-                val (mlBoxes, regions) = coroutineScope {
-                    val detector = async { detectTextRegions(bitmap).orEmpty() }
-                    if (bubbleFirst) {
-                        val found = detector.await()
-                        val fullPage = if (found.isEmpty()) extractMlKitBoxesWithFilter(bitmap) else emptyList()
-                        fullPage to found
-                    } else {
-                        val fullPage = async { extractMlKitBoxesWithFilter(bitmap) }
-                        fullPage.await() to detector.await()
+                val (mlBoxes, regions) = PipelineTrace.step(
+                    "ocr.locate",
+                    { "mlkitBoxes=${it.first.size} regions=${it.second.size} bubbleFirst=$bubbleFirst" },
+                ) {
+                    coroutineScope {
+                        val detector = async {
+                            PipelineTrace.step("ocr.detector", { "regions=${it.size}" }) {
+                                detectTextRegions(bitmap).orEmpty()
+                            }
+                        }
+                        if (bubbleFirst) {
+                            val found = detector.await()
+                            val fullPage = if (found.isEmpty()) tracedFullPage(bitmap) else emptyList()
+                            fullPage to found
+                        } else {
+                            val fullPage = async { tracedFullPage(bitmap) }
+                            fullPage.await() to detector.await()
+                        }
                     }
                 }
-                val cleanedMlBoxes = TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
+                val cleanedMlBoxes = PipelineTrace.step("ocr.filterBoxes", { "kept=${it.size} of ${mlBoxes.size}" }) {
+                    TextBlockMerger.filterBoxes(mlBoxes, filterOptions)
+                }
 
-                val missed = recoverMissedBoxes(bitmap, cleanedMlBoxes, regions, filterOptions)
+                val missed = PipelineTrace.step(
+                    "ocr.recover",
+                    { "cropBoxes=${it.mlKitBoxes.size} detectorOnly=${it.detectorBoxes.size}" },
+                ) {
+                    recoverMissedBoxes(bitmap, cleanedMlBoxes, regions, filterOptions)
+                }
                 if (cleanedMlBoxes.isEmpty() && missed.mlKitBoxes.isEmpty() && missed.detectorBoxes.isEmpty()) {
                     return null
                 }
 
                 val fullCover = AiConfig.translation?.bubbleFullCoverFraction ?: DEFAULT_FULL_COVER_FRACTION
-                val snapped = snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions, fullCover)
+                val snapped = PipelineTrace.step("ocr.snap", { "replaced=${it.detectorBoxes.size}" }) {
+                    snapToDetectorBoxes(cleanedMlBoxes + missed.mlKitBoxes, regions, fullCover)
+                }
                 val mlBoxesForMerge = snapped.mlKitBoxes
                 val detectorBoxes = missed.detectorBoxes + snapped.detectorBoxes
 
@@ -239,12 +266,16 @@ class PageTextExtractor(
                     val refinedMl: List<OcrBox> = if (mlBoxesForMerge.isEmpty()) {
                         emptyList()
                     } else {
-                        extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = mlBoxesForMerge)
+                        PipelineTrace.step("ocr.paddlebox.ml", { "boxes=${it.size}" }) {
+                            extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = mlBoxesForMerge)
+                        }
                     }
                     val refinedDetector: List<OcrBox> = if (detectorBoxes.isEmpty()) {
                         emptyList()
                     } else {
-                        extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = detectorBoxes)
+                        PipelineTrace.step("ocr.paddlebox.detector", { "boxes=${it.size}" }) {
+                            extractPaddleBoxesFromMlKitCrops(bitmap = bitmap, mlBoxes = detectorBoxes)
+                        }
                     }
                     if (refinedMl.isEmpty() && refinedDetector.isEmpty()) return null
 
@@ -269,30 +300,42 @@ class PageTextExtractor(
                             resolveCollisionsEnabled = false,
                         )
                     }
-                    TextBlockMerger.resolveCollisions(
-                        blocks = mergedPaddleBlocks,
-                        imgWidth = bitmap.width.toFloat(),
-                        imgHeight = bitmap.height.toFloat(),
-                    )
-                    page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
-                    attachOriginalLines(page.blocks, mlKitSource)
+                    PipelineTrace.step("ocr.finish", { "blocks=${page.blocks.size}" }) {
+                        TextBlockMerger.resolveCollisions(
+                            blocks = mergedPaddleBlocks,
+                            imgWidth = bitmap.width.toFloat(),
+                            imgHeight = bitmap.height.toFloat(),
+                        )
+                        page.blocks = TextBlockMerger.filterBlocks(mergedPaddleBlocks, filterOptions).toMutableList()
+                    }
+                    PipelineTrace.step("ocr.attachLines") { attachOriginalLines(page.blocks, mlKitSource) }
                     return page.takeIf { it.blocks.isNotEmpty() }
                 }
 
-                val mergedMlBlocks = TextBlockMerger.merge(
-                    blocks = mlBoxesForMerge.map { it.toBlock() },
-                    imgWidth = bitmap.width.toFloat(),
-                    imgHeight = bitmap.height.toFloat(),
-                    collisionPaddingFactor = paddingFactor,
-                    isHybrid = isHybridMode,
-                    expandBlocksEnabled = false,
-                    resolveCollisionsEnabled = false,
-                )
+                val mergedMlBlocks = PipelineTrace.step(
+                    "ocr.merge",
+                    { "boxes=${mlBoxesForMerge.size} -> blocks=${it.size}" },
+                ) {
+                    TextBlockMerger.merge(
+                        blocks = mlBoxesForMerge.map { it.toBlock() },
+                        imgWidth = bitmap.width.toFloat(),
+                        imgHeight = bitmap.height.toFloat(),
+                        collisionPaddingFactor = paddingFactor,
+                        isHybrid = isHybridMode,
+                        expandBlocksEnabled = false,
+                        resolveCollisionsEnabled = false,
+                    )
+                }
                 val detectorBlocks = detectorBoxes.map { it.toBlock() }
                 if (mergedMlBlocks.isEmpty() && detectorBlocks.isEmpty()) return null
 
-                page.blocks = recognizeAndClean(bitmap, mergedMlBlocks, detectorBlocks, paddingFactor, filterOptions)
-                attachOriginalLines(page.blocks, mlKitSource)
+                page.blocks = PipelineTrace.step(
+                    "ocr.recognize+clean",
+                    { "in=${mergedMlBlocks.size + detectorBlocks.size} out=${it.size}" },
+                ) {
+                    recognizeAndClean(bitmap, mergedMlBlocks, detectorBlocks, paddingFactor, filterOptions)
+                }
+                PipelineTrace.step("ocr.attachLines") { attachOriginalLines(page.blocks, mlKitSource) }
             }
         }
 
@@ -323,6 +366,9 @@ class PageTextExtractor(
             BlockBoundsRegistry.record(block, bounds.copy(lines = blockLines))
         }
     }
+
+    private suspend fun tracedFullPage(bitmap: Bitmap): List<OcrBox> =
+        PipelineTrace.step("ocr.mlkit.fullpage", { "boxes=${it.size}" }) { extractMlKitBoxesWithFilter(bitmap) }
 
     private class MissedBoxes(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
     private class SnapResult(val mlKitBoxes: List<OcrBox>, val detectorBoxes: List<OcrBox>)
@@ -373,6 +419,7 @@ class PageTextExtractor(
         filterOptions: PageFilterOptions?,
     ): MutableList<TranslationBlock> {
         val geometry = expandable + fixed
+        val readTimes = ConcurrentLinkedQueue<Long>()
         val recognized: List<Pair<Int, TranslationBlock>> = try {
             withDirectRecognizer { recognize ->
                 val semaphore = Semaphore(permits = workerPermits)
@@ -383,13 +430,16 @@ class PageTextExtractor(
                                 val overlapping = geometry.filterIndexed { otherIdx, other ->
                                     otherIdx != idx && blocksOverlap(block, other)
                                 }
-                                val text = recognizeBlockCropWithOverlapReOcr(
-                                    bitmap = bitmap,
-                                    block = block,
-                                    overlappingBlocks = overlapping,
-                                    recognizeCropBitmap = recognize,
-                                )
-                                TextBlockMerger.cleanAndFilterText(text, filterOptions)?.let { cleaned ->
+                                val read = PipelineTrace.timed {
+                                    recognizeBlockCropWithOverlapReOcr(
+                                        bitmap = bitmap,
+                                        block = block,
+                                        overlappingBlocks = overlapping,
+                                        recognizeCropBitmap = recognize,
+                                    )
+                                }
+                                readTimes.add(read.ms)
+                                TextBlockMerger.cleanAndFilterText(read.value, filterOptions)?.let { cleaned ->
                                     val updated = block.copy(text = cleaned)
                                     BlockBoundsRegistry.transfer(block, updated)
                                     idx to updated
@@ -398,6 +448,11 @@ class PageTextExtractor(
                         }
                     }.awaitAll().filterNotNull()
                 }
+            }.also {
+                PipelineTrace.note(
+                    "ocr.paddle.reads",
+                    "${PipelineTrace.summary(readTimes.toList())} permits=$workerPermits kept=${it.size}",
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -409,24 +464,26 @@ class PageTextExtractor(
         }
         if (recognized.isEmpty()) return mutableListOf()
 
-        val imgW = bitmap.width.toFloat()
-        val imgH = bitmap.height.toFloat()
-        val sorted = recognized.sortedBy { it.first }
-        val expanded = TextBlockMerger.expandBlocks(
-            blocks = sorted.filter { it.first < expandable.size }.map { it.second },
-            imgWidth = imgW,
-            imgHeight = imgH,
-            collisionPaddingFactor = paddingFactor,
-        )
-        val kept = TextBlockMerger.expandBlocks(
-            blocks = sorted.filter { it.first >= expandable.size }.map { it.second },
-            imgWidth = imgW,
-            imgHeight = imgH,
-            collisionPaddingFactor = 1f,
-        )
-        val all = (expanded + kept).toMutableList()
-        TextBlockMerger.resolveCollisions(blocks = all, imgWidth = imgW, imgHeight = imgH)
-        return TextBlockMerger.filterBlocks(all, filterOptions).toMutableList()
+        return PipelineTrace.step("ocr.expand+resolve+filter", { "blocks=${it.size}" }) {
+            val imgW = bitmap.width.toFloat()
+            val imgH = bitmap.height.toFloat()
+            val sorted = recognized.sortedBy { it.first }
+            val expanded = TextBlockMerger.expandBlocks(
+                blocks = sorted.filter { it.first < expandable.size }.map { it.second },
+                imgWidth = imgW,
+                imgHeight = imgH,
+                collisionPaddingFactor = paddingFactor,
+            )
+            val kept = TextBlockMerger.expandBlocks(
+                blocks = sorted.filter { it.first >= expandable.size }.map { it.second },
+                imgWidth = imgW,
+                imgHeight = imgH,
+                collisionPaddingFactor = 1f,
+            )
+            val all = (expanded + kept).toMutableList()
+            TextBlockMerger.resolveCollisions(blocks = all, imgWidth = imgW, imgHeight = imgH)
+            TextBlockMerger.filterBlocks(all, filterOptions).toMutableList()
+        }
     }
 
     private suspend fun mlKitOnRegion(
@@ -496,13 +553,22 @@ class PageTextExtractor(
         if (missed.isEmpty()) return none
 
         val semaphore = Semaphore(permits = workerPermits)
+        val cropTimes = ConcurrentLinkedQueue<Long>()
         val reads = coroutineScope {
             missed.map { region ->
                 async(Dispatchers.Default) {
-                    semaphore.withPermit { region to mlKitOnRegion(bitmap, region, filterOptions) }
+                    semaphore.withPermit {
+                        val read = PipelineTrace.timed { mlKitOnRegion(bitmap, region, filterOptions) }
+                        cropTimes.add(read.ms)
+                        region to read.value
+                    }
                 }
             }.awaitAll()
         }
+        PipelineTrace.note(
+            "ocr.mlkit.crops",
+            "${PipelineTrace.summary(cropTimes.toList())} permits=$workerPermits of ${regions.size} regions",
+        )
 
         val cropBoxes = deduplicateTileBoxes(reads.flatMap { it.second })
         val symWidth = medianOrDefault((existing + cropBoxes).map { it.symWidth })
@@ -674,11 +740,12 @@ class PageTextExtractor(
             (original.height.toFloat() / original.width.toFloat()) > LONG_IMAGE_ASPECT_RATIO
 
         if (!isLongImage) {
-            return runMlKitOnBitmap(original, offsetY = 0f, isLongPage = false)
+            return runMlKitOnBitmap(original, offsetY = 0f, isLongPage = false, traceName = "ocr.mlkit.call")
         }
 
         val ranges = buildVerticalTileRanges(original.height, TILE_HEIGHT, TILE_OVERLAP)
         val allBoxes = mutableListOf<OcrBox>()
+        PipelineTrace.note("ocr.mlkit.tiles", "long page: ${ranges.size} tiles of up to $TILE_HEIGHT px")
 
         for (range in ranges) {
             val top = range.first
@@ -693,6 +760,7 @@ class PageTextExtractor(
                     sourceBitmap = tileBitmap,
                     offsetY = top.toFloat(),
                     isLongPage = true,
+                    traceName = "ocr.mlkit.tile@$top",
                 )
                 allBoxes.addAll(tileBoxes)
             } finally {
@@ -709,14 +777,25 @@ class PageTextExtractor(
         sourceBitmap: Bitmap,
         offsetY: Float,
         isLongPage: Boolean = false,
+        traceName: String? = null,
     ): List<OcrBox> {
         val useFilter = AiConfig.translation?.ocrFilter == true
+        val stopwatch = PipelineTrace.stopwatch()
         val filteredBitmap = if (useFilter) createOcrGrayscaleFilterBitmap(sourceBitmap) else sourceBitmap
+        val filterMs = stopwatch.lap()
         return try {
             val filteredImage = InputImage.fromBitmap(filteredBitmap, 0)
-            mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
+            val boxes = mlKitBoxes(filteredImage, scaleForLongPage = isLongPage).map { box ->
                 if (offsetY != 0f) box.shifted(0f, offsetY) else box
             }
+            if (traceName != null) {
+                PipelineTrace.note(
+                    traceName,
+                    "${sourceBitmap.width}x${sourceBitmap.height} grayscaleFilter=$useFilter(${filterMs}ms) " +
+                        "mlkit=${stopwatch.lap()}ms boxes=${boxes.size}",
+                )
+            }
+            boxes
         } finally {
             if (filteredBitmap !== sourceBitmap && !filteredBitmap.isRecycled) {
                 filteredBitmap.recycle()
