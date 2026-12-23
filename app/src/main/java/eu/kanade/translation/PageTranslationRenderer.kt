@@ -117,11 +117,13 @@ object PageTranslationRenderer {
         wordFit: WordFitOptions = WordFitOptions(),
     ): Bitmap {
         if (page.imgWidth <= 0f || page.blocks.none { it.translation.isNotBlank() }) return source
+        val stopwatch = PipelineTrace.stopwatch()
         val output = if (inPlace && source.isMutable && source.config == Bitmap.Config.ARGB_8888) {
             source
         } else {
             source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
         }
+        val copyMs = stopwatch.lap()
         val canvas = Canvas(output)
         val scale = output.width / page.imgWidth
 
@@ -134,6 +136,7 @@ object PageTranslationRenderer {
         }
 
         val placed = placeBlocks(validBlocks, scale, output.width.toFloat(), typeface, boldText, wordFit)
+        val placeMs = stopwatch.lap()
         val prepared = placed.mapNotNull { item ->
             prepareBlock(
                 placed = item,
@@ -147,16 +150,27 @@ object PageTranslationRenderer {
             )
         }
 
+        val prepareMs = stopwatch.lap()
+
         // 1. مسح النص الأصلي سطرًا سطرًا (أسطر ML Kit) ثم خلفية بيضاء لكل سطر من النص المترجم
         for (item in prepared) {
             drawBackgrounds(canvas, item, fillPaint)
         }
+
+        val backgroundsMs = stopwatch.lap()
 
         // 2. رسم النص المترجم فوق الخلفيات
         for (item in prepared) {
             drawTranslatedText(canvas, item)
         }
 
+        PipelineTrace.event(
+            "render ${output.width}x${output.height} blocks=${validBlocks.size} " +
+                "copy=${copyMs}ms(inPlace=$inPlace) place=${placeMs}ms prepare=${prepareMs}ms " +
+                "backgrounds=${backgroundsMs}ms text=${stopwatch.lap()}ms " +
+                "originalLines=${prepared.sumOf { it.coverRects.size }} " +
+                "translatedLines=${prepared.sumOf { it.lineBackgrounds.size }}",
+        )
         return output
     }
 
