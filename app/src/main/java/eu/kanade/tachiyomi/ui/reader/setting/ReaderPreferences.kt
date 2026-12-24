@@ -175,6 +175,9 @@ class ReaderPreferences(
 
     val colorizeSaturation: Preference<Int> = preferenceStore.getInt("pref_colorize_saturation", 130)
 
+    // How strongly the light filter (overlay) over colorized pages is mixed in: 0 (no filter) to 255
+    val colorizeOverlayAlpha: Preference<Int> = preferenceStore.getInt("pref_colorize_overlay_alpha", 80)
+
     val colorizeAcceleration: Preference<String> = preferenceStore.getString("pref_colorize_accel", "CPU")
 
     val upscaleAcceleration: Preference<String> = preferenceStore.getString("pref_upscale_accel", "CPU")
