@@ -1113,6 +1113,7 @@
     <string name="ai_colorize_intensity">Color intensity</string>
     <string name="ai_colorize_saturation_enabled">Boost color saturation of processed pages</string>
     <string name="ai_colorize_saturation">Saturation</string>
+    <string name="ai_colorize_overlay_alpha">Light filter over colorized pages (0% = no filter)</string>
     <string name="ai_colorize_use_sam">Use the SAM features guide</string>
     <string name="ai_colorizer_model">Colorizer model</string>
     <string name="ai_colorizer_model_url">Colorizer model link</string>
