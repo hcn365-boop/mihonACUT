@@ -142,6 +142,9 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         if (saturationOn) {
             IntSlider(stringResource(MR.strings.ai_colorize_saturation), prefs.colorizeSaturation, 100..200) { "$it%" }
         }
+        IntSlider(stringResource(MR.strings.ai_colorize_overlay_alpha), prefs.colorizeOverlayAlpha, 0..255) {
+            "${it * 100 / 255}%"
+        }
     }
 
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
