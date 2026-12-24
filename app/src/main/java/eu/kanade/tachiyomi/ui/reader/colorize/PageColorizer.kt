@@ -81,7 +81,6 @@ object PageColorizer {
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
     private const val DEFAULT_COLORIZE_FILTER_GREEN = 255
     private const val DEFAULT_COLORIZE_FILTER_BLUE = 255
-    private const val DEFAULT_COLORIZE_FILTER_ALPHA = 80
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -818,11 +817,14 @@ object PageColorizer {
                             page = saturated
                         }
 
-                        val filtered = logStep("3i2.applyColorizeDefaultOverlayFilter(hash=$imageHash)") {
-                            applyColorizeDefaultOverlayFilter(page)
+                        val overlayAlpha = AiConfig.colorizeOverlayAlpha
+                        if (overlayAlpha > 0) {
+                            val filtered = logStep("3i2.applyColorizeDefaultOverlayFilter(alpha=$overlayAlpha)") {
+                                applyColorizeDefaultOverlayFilter(page, overlayAlpha)
+                            }
+                            if (filtered !== page && !page.isRecycled) page.recycle()
+                            page = filtered
                         }
-                        if (filtered !== page && !page.isRecycled) page.recycle()
-                        page = filtered
 
                         page
                     } finally {
@@ -950,13 +952,13 @@ object PageColorizer {
         return output
     }
 
-    private fun applyColorizeDefaultOverlayFilter(bitmap: Bitmap): Bitmap {
+    private fun applyColorizeDefaultOverlayFilter(bitmap: Bitmap, alpha: Int): Bitmap {
         val output = Bitmap.createBitmap(bitmap.width, bitmap.height, bitmap.config ?: Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         canvas.drawBitmap(bitmap, 0f, 0f, null)
 
         val overlayColor = Color.argb(
-            DEFAULT_COLORIZE_FILTER_ALPHA,
+            alpha,
             DEFAULT_COLORIZE_FILTER_RED,
             DEFAULT_COLORIZE_FILTER_GREEN,
             DEFAULT_COLORIZE_FILTER_BLUE,
@@ -1207,7 +1209,7 @@ object PageColorizer {
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
         val sharpenStamp = if (intensity < 0f) "" else "_sh${abs(AiConfig.colorizeHueShift).roundToInt()}"
-        val overlayStamp = if (intensity < 0f) "" else "_ov$DEFAULT_COLORIZE_FILTER_ALPHA"
+        val overlayStamp = if (intensity < 0f) "" else "_ov${AiConfig.colorizeOverlayAlpha}"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
         return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
