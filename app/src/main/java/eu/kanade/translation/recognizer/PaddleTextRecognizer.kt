@@ -13,6 +13,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import com.google.mlkit.vision.common.InputImage
 import eu.kanade.translation.PaddleSupport
+import eu.kanade.translation.PipelineTrace
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -95,9 +96,20 @@ class PaddleTextRecognizer(
         val bitmap = image.bitmapInternal ?: return emptyList()
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
 
-        val boxes = detectTextBoxes(bitmap)
-        if (boxes.isEmpty()) return emptyList()
+        val stopwatch = PipelineTrace.stopwatch()
+        val detInput = IntArray(2)
+        val boxes = detectTextBoxes(bitmap, detInput)
+        val detMs = stopwatch.lap()
+        if (boxes.isEmpty()) {
+            PipelineTrace.event(
+                "paddle crop ${bitmap.width}x${bitmap.height} det=${detMs}ms " +
+                    "(input ${detInput[0]}x${detInput[1]}) lines=0",
+            )
+            return emptyList()
+        }
 
+        var prepMs = 0L
+        var recMs = 0L
         val resultBlocks = mutableListOf<PaddleTextBlock>()
 
         for (box in boxes) {
@@ -123,8 +135,10 @@ class PaddleTextRecognizer(
 
                 val deskewedCrop = applyBasicDeskewIfNecessary(crop)
                 val preprocessedCrop = preprocessForRecognition(deskewedCrop)
+                prepMs += stopwatch.lap()
 
                 val (text, confidence) = recognizeCrop(preprocessedCrop)
+                recMs += stopwatch.lap()
 
                 if (deskewedCrop !== crop && !deskewedCrop.isRecycled) deskewedCrop.recycle()
                 if (preprocessedCrop !== deskewedCrop && preprocessedCrop !== crop && !preprocessedCrop.isRecycled) {
@@ -152,10 +166,15 @@ class PaddleTextRecognizer(
             }
         }
 
+        PipelineTrace.event(
+            "paddle crop ${bitmap.width}x${bitmap.height} det=${detMs}ms (input ${detInput[0]}x${detInput[1]}) " +
+                "lines=${boxes.size} prepare=${prepMs}ms recognize=${recMs}ms",
+        )
         return mergeBlocksIntelligently(resultBlocks)
     }
 
-    private fun detectTextBoxes(bitmap: Bitmap): List<TextBox> {
+    /** [inputSize] receives the width and height the page was scaled to for the detection model. */
+    private fun detectTextBoxes(bitmap: Bitmap, inputSize: IntArray): List<TextBox> {
         var resized: Bitmap? = null
         var tensor: OnnxTensor? = null
         var result: OrtSession.Result? = null
@@ -177,6 +196,8 @@ class PaddleTextRecognizer(
 
             targetW = max(32, (targetW + 31) / 32 * 32)
             targetH = max(32, (targetH + 31) / 32 * 32)
+            inputSize[0] = targetW
+            inputSize[1] = targetH
 
             resized = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
             val buffer = bitmapToFloatBuffer(resized)
