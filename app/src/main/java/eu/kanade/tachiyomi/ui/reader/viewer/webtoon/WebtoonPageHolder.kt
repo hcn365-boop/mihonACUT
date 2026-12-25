@@ -90,6 +90,9 @@ class WebtoonPageHolder(
      */
     private var loadJob: Job? = null
 
+    /** Monotonic token to ignore stale async work after bind/recycle. */
+    private var bindGeneration: Long = 0
+
     init {
         refreshLayoutParams()
 
@@ -102,6 +105,9 @@ class WebtoonPageHolder(
      * Binds the given [page] with this view holder, subscribing to its state.
      */
     fun bind(page: ReaderPage) {
+        bindGeneration++
+        previewReady?.cancel()
+        previewReady = null
         this.page = page
         loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }
@@ -124,6 +130,9 @@ class WebtoonPageHolder(
      * Called when the view is recycled and added to the view pool.
      */
     override fun recycle() {
+        bindGeneration++
+        previewReady?.cancel()
+        previewReady = null
         loadJob?.cancel()
         loadJob = null
 
@@ -144,21 +153,24 @@ class WebtoonPageHolder(
     private suspend fun loadPageAndProcessStatus() {
         val page = page ?: return
         val loader = page.chapter.pageLoader ?: return
+        val expectedGen = bindGeneration
         supervisorScope {
             launchIO {
-                loader.loadPage(page)
+                if (expectedGen == bindGeneration) loader.loadPage(page)
             }
             page.statusFlow.collectLatest { state ->
+                if (expectedGen != bindGeneration) return@collectLatest
                 when (state) {
                     Page.State.Queue -> setQueued()
                     Page.State.LoadPage -> setLoading()
                     Page.State.DownloadImage -> {
                         setDownloading()
                         page.progressFlow.collectLatest { value ->
+                            if (expectedGen != bindGeneration) return@collectLatest
                             progressIndicator.setProgress(value)
                         }
                     }
-                    Page.State.Ready -> setImage()
+                    Page.State.Ready -> setImage(expectedGen)
                     is Page.State.Error -> setError(state.error)
                 }
             }
@@ -246,21 +258,25 @@ class WebtoonPageHolder(
      * Shows the original page while the processed one is made.
      * @return false if nothing was shown (an animated image)
      */
-    private suspend fun showPreview(streamFn: () -> InputStream): Boolean {
+    private suspend fun showPreview(streamFn: () -> InputStream, expectedGen: Long): Boolean {
         val source = withIOContext { streamFn().use { Buffer().readFrom(it) } }
+        if (expectedGen != bindGeneration) return false
         if (ImageUtil.isAnimatedAndSupported(source)) return false
-        previewReady = CompletableDeferred()
+        val deferred = CompletableDeferred<Unit>()
+        previewReady = deferred
         withUIContext {
+            if (expectedGen != bindGeneration) return@withUIContext
             frame.setImage(source, false, imageConfig())
             if (AiConfig.processingIndicator) showProcessingIndicator()
         }
-        return true
+        return expectedGen == bindGeneration
     }
 
-    private suspend fun setImage() {
+    private suspend fun setImage(expectedGen: Long) {
         progressIndicator.setProgress(0)
 
-        val streamFn = page?.stream ?: return
+        val currentPage = page ?: return
+        val streamFn = currentPage.stream
 
         try {
             var previewShown = false
@@ -269,18 +285,31 @@ class WebtoonPageHolder(
                 if (canShowPreview()) {
                     // A page that is ready at once (already in the cache) needs no preview.
                     val early = withTimeoutOrNull(PREVIEW_DELAY_MS) { processing.await() }
-                    if (early == null) previewShown = showPreview(streamFn)
+                    if (early == null && expectedGen == bindGeneration) {
+                        previewShown = showPreview(streamFn, expectedGen)
+                    }
                 }
                 processing.await()
             }
 
+            if (expectedGen != bindGeneration) return
+
             // The new image goes in after the preview is on screen, so the two never overlap.
-            if (previewShown) withTimeoutOrNull(PREVIEW_READY_TIMEOUT_MS) { previewReady?.await() }
+            if (previewShown) {
+                val deferred = previewReady
+                if (deferred != null) {
+                    withTimeoutOrNull(PREVIEW_READY_TIMEOUT_MS) { deferred.await() }
+                }
+            }
+            if (expectedGen != bindGeneration) return
+
             withUIContext {
-                page?.let { AiPrefetcher.onPageShown(context, it) }
+                if (expectedGen != bindGeneration) return@withUIContext
+                AiPrefetcher.onPageShown(context, currentPage)
                 val pageImageConfig = imageConfig()
                 when (prepared) {
                     is PreparedImage.DirectBitmap -> {
+                        if (prepared.bitmap.isRecycled) return@withUIContext
                         if (previewShown) {
                             frame.replaceImage(prepared.bitmap, pageImageConfig)
                         } else {
@@ -299,12 +328,13 @@ class WebtoonPageHolder(
                 removeErrorLayout()
             }
         } catch (e: Throwable) {
+            if (expectedGen != bindGeneration) return
             logcat(LogPriority.ERROR, e)
             withUIContext {
-                setError(e)
+                if (expectedGen == bindGeneration) setError(e)
             }
         } finally {
-            hideProcessingIndicator()
+            if (expectedGen == bindGeneration) hideProcessingIndicator()
         }
     }
 
