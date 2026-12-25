@@ -21,9 +21,9 @@ internal fun OcrAdvancedSection(prefs: AiPrefs) {
         changed = ocrTuningPrefs(prefs),
         title = stringResource(MR.strings.ai_ocr_advanced_title),
     ) {
-        TextReadingSettings(prefs)
-        WordFitSettings(prefs)
-        MergeSettings(prefs)
+        SettingsCard { TextReadingSettings(prefs) }
+        SettingsCard { WordFitSettings(prefs) }
+        SettingsCard { MergeSettings(prefs) }
     }
 }
 
@@ -167,22 +167,24 @@ internal fun ocrTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
 internal fun AiDisplaySection(prefs: AiPrefs) {
     val showOriginal by prefs.aiShowOriginalFirst.collectAsState()
 
-    HeadingItem(MR.strings.ai_display_section_title)
-    CheckboxItem(
-        label = stringResource(MR.strings.ai_display_show_original_first),
-        pref = prefs.aiShowOriginalFirst,
-    )
-    if (showOriginal) {
-        ScaledPrefSlider(
-            label = stringResource(MR.strings.ai_display_preview_delay),
-            pref = prefs.aiPreviewDelayMs,
-            unit = DELAY_STEP_MS,
-            range = 0..DELAY_MAX_STEPS,
-        ) { "$it ms" }
+    SettingsCard {
+        HeadingItem(MR.strings.ai_display_section_title)
         CheckboxItem(
-            label = stringResource(MR.strings.ai_display_processing_indicator),
-            pref = prefs.aiProcessingIndicator,
+            label = stringResource(MR.strings.ai_display_show_original_first),
+            pref = prefs.aiShowOriginalFirst,
         )
+        if (showOriginal) {
+            ScaledPrefSlider(
+                label = stringResource(MR.strings.ai_display_preview_delay),
+                pref = prefs.aiPreviewDelayMs,
+                unit = DELAY_STEP_MS,
+                range = 0..DELAY_MAX_STEPS,
+            ) { "$it ms" }
+            CheckboxItem(
+                label = stringResource(MR.strings.ai_display_processing_indicator),
+                pref = prefs.aiProcessingIndicator,
+            )
+        }
     }
 }
 
