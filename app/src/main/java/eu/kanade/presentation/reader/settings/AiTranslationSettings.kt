@@ -33,11 +33,12 @@ import eu.kanade.translation.translator.TextTranslators
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
-import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.components.HeadingItem
+import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 
-/** Translation part of the AI tab. */
+/** Translation part of the AI tab: what is used every day first, the rarely changed settings folded below. */
 @Composable
 internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
     val enabled by prefs.translateEnabled.collectAsState()
@@ -45,8 +46,17 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
     if (!enabled) return
 
     val readable = { name: String -> name.lowercase().replaceFirstChar { it.uppercase() } }
-
     val ocrModeName by prefs.translationOcrMode.collectAsState()
+
+    HeadingItem(MR.strings.ai_section_languages)
+    LanguageChoiceRow(stringResource(MR.strings.ai_translate_source_lang), prefs.translateFrom, ocrModeName)
+    ChoiceRow(
+        label = stringResource(MR.strings.ai_translate_to),
+        pref = prefs.translateTo,
+        options = TextTranslatorLanguage.entries.map { it.name to readable(it.name) },
+    )
+
+    HeadingItem(MR.strings.ai_section_reading_translation)
     ChoiceRow(
         label = stringResource(MR.strings.ai_translate_ocr_mode),
         pref = prefs.translationOcrMode,
@@ -58,8 +68,41 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
             pref = prefs.translateHybridPaddleBox,
         )
     }
-    LanguageChoiceRow(stringResource(MR.strings.ai_translate_source_lang), prefs.translateFrom, ocrModeName)
+    ChoiceRow(
+        label = stringResource(MR.strings.ai_translate_engine),
+        pref = prefs.translationEngine,
+        options = TextTranslators.entries.map { it.name to it.label },
+    )
+    val engineName by prefs.translationEngine.collectAsState()
+    val engine = TextTranslators.fromName(engineName)
+    if (engine == TextTranslators.GEMINI || engine == TextTranslators.OPENROUTER) {
+        TextSetting(stringResource(MR.strings.ai_translate_model_name), prefs.translationModel)
+        TextSetting(stringResource(MR.strings.ai_translate_api_key), prefs.translationApiKey, secret = true)
+        TextSetting(stringResource(MR.strings.ai_translate_temperature), prefs.translationTemperature)
+        TextSetting(stringResource(MR.strings.ai_translate_max_tokens), prefs.translationMaxTokens)
+    }
+    if (engine == TextTranslators.LIBRETRANSLATE || engine == TextTranslators.LMSTUDIO) {
+        TextSetting(stringResource(MR.strings.ai_translate_server_url), prefs.translationServerUrl)
+    }
+    ChoiceRow(
+        label = stringResource(MR.strings.ai_translate_font),
+        pref = prefs.translationFont,
+        options = TranslationFont.entries.map { it.name to it.label },
+    )
 
+    TranslationTestButton(prefs = prefs)
+    TranslationDeleteButtons(inReader)
+
+    AdvancedSettings(changed = translationTuningPrefs(prefs)) {
+        TranslationFiltersSettings(prefs, inReader)
+        TranslationRequestSettings(prefs)
+    }
+}
+
+/** How the language of a page is found, and which pieces of text are left out. */
+@Composable
+private fun TranslationFiltersSettings(prefs: AiPrefs, inReader: Boolean) {
+    HeadingItem(MR.strings.ai_section_translation_filters)
     CheckboxItem(
         label = stringResource(MR.strings.ai_translate_auto_lang),
         pref = prefs.translateAutoLanguage,
@@ -94,7 +137,7 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
     )
     val latinFilter by prefs.translateLatinFilterEnabled.collectAsState()
     if (latinFilter) {
-        TSlider(stringResource(MR.strings.ai_translate_latin_min_letters), prefs.translateLatinMinLetters, 1..6) { "$it" }
+        PrefSlider(stringResource(MR.strings.ai_translate_latin_min_letters), prefs.translateLatinMinLetters, 1..6)
         CheckboxItem(
             label = stringResource(MR.strings.ai_translate_latin_keep_common),
             pref = prefs.translateLatinKeepCommon,
@@ -122,46 +165,55 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
             )
         }
     }
-
-    ChoiceRow(
-        label = stringResource(MR.strings.ai_translate_to),
-        pref = prefs.translateTo,
-        options = TextTranslatorLanguage.entries.map { it.name to readable(it.name) },
-    )
-    ChoiceRow(
-        label = stringResource(MR.strings.ai_translate_engine),
-        pref = prefs.translationEngine,
-        options = TextTranslators.entries.map { it.name to it.label },
-    )
-    ChoiceRow(
-        label = stringResource(MR.strings.ai_translate_font),
-        pref = prefs.translationFont,
-        options = TranslationFont.entries.map { it.name to it.label },
-    )
-
-    val engineName by prefs.translationEngine.collectAsState()
-    val engine = TextTranslators.fromName(engineName)
-    if (engine == TextTranslators.GEMINI || engine == TextTranslators.OPENROUTER) {
-        TextSetting(stringResource(MR.strings.ai_translate_model_name), prefs.translationModel)
-        TextSetting(stringResource(MR.strings.ai_translate_api_key), prefs.translationApiKey, secret = true)
-        TextSetting(stringResource(MR.strings.ai_translate_temperature), prefs.translationTemperature)
-        TextSetting(stringResource(MR.strings.ai_translate_max_tokens), prefs.translationMaxTokens)
-    }
-    if (engine == TextTranslators.LIBRETRANSLATE || engine == TextTranslators.LMSTUDIO) {
-        TextSetting(stringResource(MR.strings.ai_translate_server_url), prefs.translationServerUrl)
-    }
-
-    TSlider(stringResource(MR.strings.ai_translate_collision_padding), prefs.translateCollisionPadding, 100..200) { "$it%" }
-
-    TSlider(stringResource(MR.strings.ai_translate_pages_per_request), prefs.translatePagesPerRequest, 1..10) { "$it" }
-    ScaledChars(stringResource(MR.strings.ai_translate_max_chars), prefs.translateMaxChars)
-    TSlider(stringResource(MR.strings.ai_translate_max_wait), prefs.translateMaxWaitSeconds, 1..30) { "$it s" }
-    TSlider(stringResource(MR.strings.ai_translate_preload), prefs.translatePreloadCount, 0..10) { "$it" }
-
-    TranslationTestButton(prefs = prefs)
-
-    TranslationDeleteButtons(inReader)
 }
+
+/** How pages are grouped into requests to the translator, and how many are prepared ahead. */
+@Composable
+private fun TranslationRequestSettings(prefs: AiPrefs) {
+    HeadingItem(MR.strings.ai_section_translation_requests)
+    PrefSlider(
+        label = stringResource(MR.strings.ai_translate_pages_per_request),
+        pref = prefs.translatePagesPerRequest,
+        range = 1..10,
+        hint = stringResource(MR.strings.ai_translate_pages_per_request_hint),
+    )
+    ScaledPrefSlider(
+        label = stringResource(MR.strings.ai_translate_max_chars),
+        pref = prefs.translateMaxChars,
+        unit = 100,
+        range = 5..80,
+        hint = stringResource(MR.strings.ai_translate_max_chars_hint),
+    )
+    PrefSlider(
+        label = stringResource(MR.strings.ai_translate_max_wait),
+        pref = prefs.translateMaxWaitSeconds,
+        range = 1..30,
+        hint = stringResource(MR.strings.ai_translate_max_wait_hint),
+    ) { "$it s" }
+    PrefSlider(
+        label = stringResource(MR.strings.ai_translate_preload),
+        pref = prefs.translatePreloadCount,
+        range = 0..10,
+        hint = stringResource(MR.strings.ai_translate_preload_hint),
+    )
+}
+
+/** The options and sliders of the translation settings that the reset button puts back. */
+internal fun translationTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+    prefs.translateAutoLanguage,
+    prefs.translateAutoFromTitle,
+    prefs.translateAutoFromSource,
+    prefs.translateConfirmLanguage,
+    prefs.translateFilterWordsEnabled,
+    prefs.translateLatinFilterEnabled,
+    prefs.translateLatinMinLetters,
+    prefs.translateLatinKeepCommon,
+    prefs.translateSkipSameLanguage,
+    prefs.translatePagesPerRequest,
+    prefs.translateMaxChars,
+    prefs.translateMaxWaitSeconds,
+    prefs.translatePreloadCount,
+)
 
 /** Page language list for the chosen OCR engine: the main languages first, then the others. */
 @Composable
@@ -175,7 +227,7 @@ private fun LanguageChoiceRow(label: String, pref: Preference<String>, ocrModeNa
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -210,35 +262,9 @@ private fun LanguageChoiceRow(label: String, pref: Preference<String>, ocrModeNa
         Text(
             text = stringResource(MR.strings.ai_translate_ocr_fallback, selected.label),
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 2.dp),
         )
     }
-}
-
-@Composable
-private fun TSlider(label: String, pref: Preference<Int>, range: IntRange, text: (Int) -> String) {
-    val value by pref.collectAsState()
-    SliderItem(
-        label = label,
-        value = value,
-        valueRange = range,
-        valueString = text(value),
-        onChange = { pref.set(it) },
-    )
-}
-
-/** Characters per request, in steps of 100. */
-@Composable
-private fun ScaledChars(label: String, pref: Preference<Int>) {
-    val value by pref.collectAsState()
-    val steps = (value / 100).coerceIn(5..80)
-    SliderItem(
-        label = label,
-        value = steps,
-        valueRange = 5..80,
-        valueString = "${steps * 100}",
-        onChange = { pref.set(it * 100) },
-    )
 }
 
 @Composable
@@ -252,7 +278,7 @@ private fun TextSetting(label: String, pref: Preference<String>, secret: Boolean
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
     )
 }
 
@@ -264,7 +290,7 @@ private fun ChoiceRow(label: String, pref: Preference<String>, options: List<Pai
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
