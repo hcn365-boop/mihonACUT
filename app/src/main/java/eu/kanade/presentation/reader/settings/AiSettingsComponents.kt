@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +50,22 @@ internal fun SettingsNote(text: String) {
             .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp)
             .secondaryItemAlpha(),
     )
+}
+
+/**
+ * A group of related settings inside a thin border, so that groups are told apart by the border and not by
+ * empty space.
+ */
+@Composable
+internal fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = Color.Transparent),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp), content = content)
+    }
 }
 
 /**
