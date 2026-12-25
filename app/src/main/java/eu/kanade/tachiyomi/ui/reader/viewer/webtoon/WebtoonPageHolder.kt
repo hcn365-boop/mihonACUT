@@ -276,7 +276,7 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         val currentPage = page ?: return
-        val streamFn = currentPage.stream
+        val streamFn = currentPage.stream ?: return
 
         try {
             var previewShown = false
