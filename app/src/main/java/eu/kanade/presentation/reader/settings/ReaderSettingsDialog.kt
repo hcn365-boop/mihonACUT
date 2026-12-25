@@ -10,7 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
-import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import eu.kanade.presentation.components.TabbedDialog
@@ -30,9 +29,9 @@ fun ReaderSettingsDialog(
         stringResource(MR.strings.pref_category_reading_mode),
         stringResource(MR.strings.pref_category_general),
         stringResource(MR.strings.custom_filter),
-        "Colorize",
-        "Upscale",
-        "Translate",
+        stringResource(MR.strings.ai_tab_colorize),
+        stringResource(MR.strings.ai_tab_upscale),
+        stringResource(MR.strings.ai_tab_translate),
     )
     val pagerState = rememberPagerState { tabTitles.size }
 
