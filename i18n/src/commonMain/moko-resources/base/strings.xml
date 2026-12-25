@@ -1114,6 +1114,9 @@
     <string name="ai_colorize_saturation_enabled">Boost color saturation of processed pages</string>
     <string name="ai_colorize_saturation">Saturation</string>
     <string name="ai_colorize_overlay_alpha">Light filter over colorized pages (0% = no filter)</string>
+    <string name="ai_tab_colorize">Colorize</string>
+    <string name="ai_tab_upscale">Upscale</string>
+    <string name="ai_tab_translate">Translate</string>
     <string name="ai_advanced_settings">Advanced settings</string>
     <string name="ai_advanced_changed">%1$d changed from the default</string>
     <string name="ai_advanced_all_default">All at their default values</string>
