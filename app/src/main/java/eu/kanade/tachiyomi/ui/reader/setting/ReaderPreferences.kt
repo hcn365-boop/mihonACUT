@@ -168,15 +168,15 @@ class ReaderPreferences(
 
     val colorizeIntensity: Preference<Int> = preferenceStore.getInt("pref_colorize_intensity", 120)
 
-    val colorizeHueShift: Preference<Int> = preferenceStore.getInt("pref_colorize_hue_shift", 0)
+    val colorizeHueShift: Preference<Int> = preferenceStore.getInt("pref_colorize_hue_shift", 180)
 
     // Boost the color saturation of processed pages
     val colorizeSaturationEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_saturation_enabled", false)
 
-    val colorizeSaturation: Preference<Int> = preferenceStore.getInt("pref_colorize_saturation", 130)
+    val colorizeSaturation: Preference<Int> = preferenceStore.getInt("pref_colorize_saturation", 150)
 
     // How strongly the light filter (overlay) over colorized pages is mixed in: 0 (no filter) to 255
-    val colorizeOverlayAlpha: Preference<Int> = preferenceStore.getInt("pref_colorize_overlay_alpha", 80)
+    val colorizeOverlayAlpha: Preference<Int> = preferenceStore.getInt("pref_colorize_overlay_alpha", 141)
 
     val colorizeAcceleration: Preference<String> = preferenceStore.getString("pref_colorize_accel", "CPU")
 
@@ -241,7 +241,7 @@ class ReaderPreferences(
 
     // region Translation
 
-    val translateCollisionPadding: Preference<Int> = preferenceStore.getInt("pref_translate_collision_padding", 130)
+    val translateCollisionPadding: Preference<Int> = preferenceStore.getInt("pref_translate_collision_padding", 100)
 
     val translateAutoLanguage: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_auto_language", false)
 
@@ -315,7 +315,7 @@ class ReaderPreferences(
         preferenceStore.getBoolean("pref_translate_bubble_free_text", true)
 
     // Percent of a detected lettering that ML Kit's boxes must cover for it to count as already read
-    val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 35)
+    val translateBubbleCovered: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_covered", 90)
 
     // The bubble detector is the first step: ML Kit is not run on the whole page, only on the detected regions
     val translateBubbleFirst: Preference<Boolean> =
@@ -323,7 +323,7 @@ class ReaderPreferences(
 
     // Percent of an ML Kit box that must lie inside a detected region for the region to replace that box
     val translateBubbleFullCover: Preference<Int> =
-        preferenceStore.getInt("pref_translate_bubble_full_cover", 70)
+        preferenceStore.getInt("pref_translate_bubble_full_cover", 90)
 
     // How the translated text is kept from cutting a word across lines (can be kept per manga)
     val translateWordFit: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_word_fit", true)
@@ -332,13 +332,13 @@ class ReaderPreferences(
     val translateWordFitMinSize: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_min_size", 85)
 
     // Percent of extra width a box may get
-    val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 60)
+    val translateWordFitMaxExpand: Preference<Int> = preferenceStore.getInt("pref_translate_word_fit_max_expand", 100)
 
     // Smallest size of the translated text, in pixels, whatever the size of the original text
-    val translateMinTextPx: Preference<Int> = preferenceStore.getInt("pref_translate_min_text_px", 18)
+    val translateMinTextPx: Preference<Int> = preferenceStore.getInt("pref_translate_min_text_px", 17)
 
     // Percent of the unused space of a bubble (between its box and the text) that is cut away on each side
-    val translateBubbleTrim: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_trim", 50)
+    val translateBubbleTrim: Preference<Int> = preferenceStore.getInt("pref_translate_bubble_trim", 100)
 
     // How strongly boxes of text that are close to each other are joined into one bubble (per manga too)
     // Largest gap, in percent of the usual one
@@ -375,13 +375,13 @@ class ReaderPreferences(
 
     val translationFont: Preference<String> = preferenceStore.getString("pref_translate_font", "SYSTEM")
 
-    val translatePagesPerRequest: Preference<Int> = preferenceStore.getInt("pref_translate_pages_per_request", 4)
+    val translatePagesPerRequest: Preference<Int> = preferenceStore.getInt("pref_translate_pages_per_request", 9)
 
-    val translateMaxChars: Preference<Int> = preferenceStore.getInt("pref_translate_max_chars", 3000)
+    val translateMaxChars: Preference<Int> = preferenceStore.getInt("pref_translate_max_chars", 1000)
 
-    val translateMaxWaitSeconds: Preference<Int> = preferenceStore.getInt("pref_translate_max_wait_s", 8)
+    val translateMaxWaitSeconds: Preference<Int> = preferenceStore.getInt("pref_translate_max_wait_s", 4)
 
-    val translatePreloadCount: Preference<Int> = preferenceStore.getInt("pref_translate_preload", 3)
+    val translatePreloadCount: Preference<Int> = preferenceStore.getInt("pref_translate_preload", 9)
 
     // Remove bubbles that contain certain words (separated by commas)
     val translateFilterWordsEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_translate_filter_words_enabled", false)
