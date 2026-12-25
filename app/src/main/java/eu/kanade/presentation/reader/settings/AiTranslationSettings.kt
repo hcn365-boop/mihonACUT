@@ -42,20 +42,48 @@ import tachiyomi.presentation.core.util.collectAsState
 @Composable
 internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
     val enabled by prefs.translateEnabled.collectAsState()
-    CheckboxItem(label = stringResource(MR.strings.ai_translate_enabled), pref = prefs.translateEnabled)
+    SettingsCard {
+        CheckboxItem(label = stringResource(MR.strings.ai_translate_enabled), pref = prefs.translateEnabled)
+        if (enabled && inReader) {
+            CheckboxItem(
+                label = stringResource(MR.strings.ai_translate_show_original),
+                pref = prefs.translateShowOriginal,
+            )
+        }
+    }
     if (!enabled) return
 
     val readable = { name: String -> name.lowercase().replaceFirstChar { it.uppercase() } }
     val ocrModeName by prefs.translationOcrMode.collectAsState()
 
-    HeadingItem(MR.strings.ai_section_languages)
-    LanguageChoiceRow(stringResource(MR.strings.ai_translate_source_lang), prefs.translateFrom, ocrModeName)
-    ChoiceRow(
-        label = stringResource(MR.strings.ai_translate_to),
-        pref = prefs.translateTo,
-        options = TextTranslatorLanguage.entries.map { it.name to readable(it.name) },
-    )
+    SettingsCard {
+        HeadingItem(MR.strings.ai_section_languages)
+        LanguageChoiceRow(stringResource(MR.strings.ai_translate_source_lang), prefs.translateFrom, ocrModeName)
+        ChoiceRow(
+            label = stringResource(MR.strings.ai_translate_to),
+            pref = prefs.translateTo,
+            options = TextTranslatorLanguage.entries.map { it.name to readable(it.name) },
+        )
+    }
 
+    SettingsCard {
+        ReadingAndTranslationSettings(prefs, readable, ocrModeName)
+    }
+
+    SettingsCard {
+        TranslationTestButton(prefs = prefs)
+        TranslationDeleteButtons(inReader)
+    }
+
+    AdvancedSettings(changed = translationTuningPrefs(prefs)) {
+        SettingsCard { TranslationFiltersSettings(prefs, inReader) }
+        SettingsCard { TranslationRequestSettings(prefs) }
+    }
+}
+
+/** The reading mode, the translation engine with its fields, and the font. */
+@Composable
+private fun ReadingAndTranslationSettings(prefs: AiPrefs, readable: (String) -> String, ocrModeName: String) {
     HeadingItem(MR.strings.ai_section_reading_translation)
     ChoiceRow(
         label = stringResource(MR.strings.ai_translate_ocr_mode),
@@ -89,14 +117,6 @@ internal fun TranslationSection(prefs: AiPrefs, inReader: Boolean = false) {
         pref = prefs.translationFont,
         options = TranslationFont.entries.map { it.name to it.label },
     )
-
-    TranslationTestButton(prefs = prefs)
-    TranslationDeleteButtons(inReader)
-
-    AdvancedSettings(changed = translationTuningPrefs(prefs)) {
-        TranslationFiltersSettings(prefs, inReader)
-        TranslationRequestSettings(prefs)
-    }
 }
 
 /** How the language of a page is found, and which pieces of text are left out. */
