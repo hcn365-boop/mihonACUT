@@ -1157,8 +1157,8 @@
     <string name="ai_upscale_pipeline_order">Steps run in this order: 1 shrink, 2 clean, 3 upscale, 4 final pass.</string>
     <string name="ai_upscale_shrink_enabled">1. Shrink big pages first</string>
     <string name="ai_upscale_shrink_side">Shrink to short side</string>
-    <string name="ai_upscale_clean_step">1. Clean before upscaling</string>
-    <string name="ai_upscale_step">2. Upscale</string>
+    <string name="ai_upscale_clean_step">2. Clean before upscaling</string>
+    <string name="ai_upscale_step">3. Upscale</string>
     <string name="ai_upscale_scale_summary">The page becomes ×%1$d larger. A tick marks models already on the phone.</string>
     <string name="ai_upscale_models_url">Models folder link</string>
     <string name="ai_upscale_final_pass">4. Final pass with Anime4K ACNet</string>
