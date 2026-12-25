@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
-import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import kotlin.coroutines.cancellation.CancellationException
@@ -59,7 +59,10 @@ internal fun ColumnScope.TranslatePage(viewModel: ReaderSettingsViewModel) {
         )
     }
     TranslationSection(prefs, inReader = true)
-    OcrAdvancedSection(prefs)
+    if (translateOn) {
+        OcrAdvancedSection(prefs)
+        ResetToDefaultsButton(translationTuningPrefs(prefs) + ocrTuningPrefs(prefs))
+    }
 }
 
 /**
@@ -126,29 +129,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     }
 
     CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
-    if (enabled) {
-        IntSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
-        SteppedIntSlider(
-            stringResource(MR.strings.ai_colorize_sharpness_boost),
-            prefs.colorizeHueShift,
-            step = 20,
-            range = 0..18,
-        ) { "$it" }
-        val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
-        CheckboxItem(
-            label = stringResource(MR.strings.ai_colorize_saturation_enabled),
-            pref = prefs.colorizeSaturationEnabled,
-        )
-        if (saturationOn) {
-            IntSlider(stringResource(MR.strings.ai_colorize_saturation), prefs.colorizeSaturation, 100..200) { "$it%" }
-        }
-        IntSlider(stringResource(MR.strings.ai_colorize_overlay_alpha), prefs.colorizeOverlayAlpha, 0..255) {
-            "${it * 100 / 255}%"
-        }
-    }
-
-    CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
-
+    // The model comes first: it has to be on the phone before colorizing can work.
     ModelRow(
         title = stringResource(MR.strings.ai_colorizer_model),
         installed = colorizerInstalled,
@@ -158,11 +139,45 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
             importLauncher.launch(arrayOf("*/*"))
         },
     )
-    UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
+    if (enabled) {
+        PrefSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
+        ScaledPrefSlider(
+            label = stringResource(MR.strings.ai_colorize_sharpness_boost),
+            pref = prefs.colorizeHueShift,
+            unit = 20,
+            range = 0..18,
+        )
+        val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_colorize_saturation_enabled),
+            pref = prefs.colorizeSaturationEnabled,
+        )
+        if (saturationOn) {
+            PrefSlider(stringResource(MR.strings.ai_colorize_saturation), prefs.colorizeSaturation, 100..200) { "$it%" }
+        }
+        PrefSlider(stringResource(MR.strings.ai_colorize_overlay_alpha), prefs.colorizeOverlayAlpha, 0..255) {
+            "${it * 100 / 255}%"
+        }
+        CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
+    }
 
-    IntSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
-    IntSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10) { "$it" }
+    AdvancedSettings(changed = listOf(prefs.colorizeMaxMegapixels, prefs.colorizePreloadCount)) {
+        UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
+        PrefSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
+        PrefSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10)
+    }
+    ResetToDefaultsButton(colorizeTuningPrefs(prefs))
 }
+
+/** The sliders of the colorize tab, for the reset button. Not the switches, the model or its link. */
+internal fun colorizeTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+    prefs.colorizeIntensity,
+    prefs.colorizeHueShift,
+    prefs.colorizeSaturation,
+    prefs.colorizeOverlayAlpha,
+    prefs.colorizeMaxMegapixels,
+    prefs.colorizePreloadCount,
+)
 
 @Composable
 internal fun UpscaleSettings(prefs: AiPrefs) {
@@ -170,89 +185,87 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
     val finalPass by prefs.upscaleFinalPassEnabled.collectAsState()
 
     CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
-    Text(
-        text = stringResource(MR.strings.ai_upscale_pipeline_order),
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-    )
+    SettingsNote(stringResource(MR.strings.ai_upscale_pipeline_order))
 
     CheckboxItem(label = stringResource(MR.strings.ai_upscale_shrink_enabled), pref = prefs.upscaleNormalizeEnabled)
     if (normalize) {
-        IntSlider(stringResource(MR.strings.ai_upscale_shrink_side), prefs.upscaleNormalizeShortSide, 600..1600) { "$it px" }
+        PrefSlider(stringResource(MR.strings.ai_upscale_shrink_side), prefs.upscaleNormalizeShortSide, 600..1600) {
+            "$it px"
+        }
     }
 
-    UpscalerModelsSection(prefs) // steps 2 and 3
+    UpscalerModelsSection(prefs, showUrl = false) // steps 2 and 3
 
     CheckboxItem(label = stringResource(MR.strings.ai_upscale_final_pass), pref = prefs.upscaleFinalPassEnabled)
-    if (finalPass) {
-        CheckboxItem(
-            label = stringResource(MR.strings.ai_upscale_final_keep_size),
-            pref = prefs.upscaleFinalPassKeepSize,
-        )
-        IntSlider(stringResource(MR.strings.ai_upscale_final_max_mp), prefs.upscaleFinalPassMaxMegapixels, 1..12) { "$it MP" }
-    }
 
-    IntSlider(stringResource(MR.strings.ai_upscale_max_mp), prefs.upscaleMaxMegapixels, 1..12) { "$it MP" }
-    IntSlider(stringResource(MR.strings.ai_upscale_max_output_mp), prefs.upscaleMaxOutputMegapixels, 2..40) { "$it MP" }
-    IntSlider(stringResource(MR.strings.ai_upscale_preload), prefs.upscalePreloadCount, 0..10) { "$it" }
+    AdvancedSettings(changed = upscaleAdvancedPrefs(prefs)) {
+        if (finalPass) {
+            CheckboxItem(
+                label = stringResource(MR.strings.ai_upscale_final_keep_size),
+                pref = prefs.upscaleFinalPassKeepSize,
+            )
+            PrefSlider(
+                stringResource(MR.strings.ai_upscale_final_max_mp),
+                prefs.upscaleFinalPassMaxMegapixels,
+                1..12,
+            ) { "$it MP" }
+        }
+        PrefSlider(stringResource(MR.strings.ai_upscale_max_mp), prefs.upscaleMaxMegapixels, 1..12) { "$it MP" }
+        PrefSlider(
+            stringResource(MR.strings.ai_upscale_max_output_mp),
+            prefs.upscaleMaxOutputMegapixels,
+            2..40,
+        ) { "$it MP" }
+        PrefSlider(stringResource(MR.strings.ai_upscale_preload), prefs.upscalePreloadCount, 0..10)
+        UpscalerModelsUrlField(prefs)
+    }
+    ResetToDefaultsButton(upscaleTuningPrefs(prefs))
 }
+
+private fun upscaleAdvancedPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+    prefs.upscaleFinalPassKeepSize,
+    prefs.upscaleFinalPassMaxMegapixels,
+    prefs.upscaleMaxMegapixels,
+    prefs.upscaleMaxOutputMegapixels,
+    prefs.upscalePreloadCount,
+)
+
+/** The sliders and options of the upscale tab, for the reset button. Not the switches or the models. */
+internal fun upscaleTuningPrefs(prefs: AiPrefs): List<Preference<*>> =
+    listOf<Preference<*>>(prefs.upscaleNormalizeShortSide) + upscaleAdvancedPrefs(prefs)
 
 /** Settings of the phone, not of a manga: memory, cache, threads and hardware. Shown in the app settings. */
 @Composable
 internal fun PerformanceSettings(prefs: AiPrefs) {
     AccelerationSection(prefs)
     AiDisplaySection(prefs)
-    ScaledSlider(stringResource(MR.strings.ai_memory_budget), prefs.aiMemoryBudgetMb, 128, 2..48)
-    ScaledSlider(stringResource(MR.strings.ai_cache_size), prefs.aiCacheSizeMb, 256, 1..32)
-    IntSlider(stringResource(MR.strings.ai_page_preload), prefs.pagePreloadCount, 1..16) { "$it" }
+    AdvancedSettings(
+        changed = listOf(prefs.aiMemoryBudgetMb, prefs.aiCacheSizeMb, prefs.pagePreloadCount),
+        title = stringResource(MR.strings.ai_memory_cache_title),
+    ) {
+        ScaledPrefSlider(
+            label = stringResource(MR.strings.ai_memory_budget),
+            pref = prefs.aiMemoryBudgetMb,
+            unit = 128,
+            range = 2..48,
+        ) { "$it MB" }
+        ScaledPrefSlider(
+            label = stringResource(MR.strings.ai_cache_size),
+            pref = prefs.aiCacheSizeMb,
+            unit = 256,
+            range = 1..32,
+        ) { "$it MB" }
+        PrefSlider(stringResource(MR.strings.ai_page_preload), prefs.pagePreloadCount, 1..16)
+    }
+    ResetToDefaultsButton(performanceTuningPrefs(prefs))
 }
+
+/** Everything the performance screen tunes, for the reset button. */
+internal fun performanceTuningPrefs(prefs: AiPrefs): List<Preference<*>> =
+    accelerationTuningPrefs(prefs) + displayTuningPrefs(prefs) +
+        listOf<Preference<*>>(prefs.aiMemoryBudgetMb, prefs.aiCacheSizeMb, prefs.pagePreloadCount)
 
 // endregion
-
-@Composable
-private fun IntSlider(label: String, pref: Preference<Int>, range: IntRange, text: (Int) -> String) {
-    val value by pref.collectAsState()
-    SliderItem(
-        label = label,
-        value = value,
-        valueRange = range,
-        valueString = text(value),
-        onChange = { pref.set(it) },
-    )
-}
-
-@Composable
-private fun SteppedIntSlider(
-    label: String,
-    pref: Preference<Int>,
-    step: Int,
-    range: IntRange,
-    text: (Int) -> String,
-) {
-    val value by pref.collectAsState()
-    val steps = (value / step).coerceIn(range)
-    SliderItem(
-        label = label,
-        value = steps,
-        valueRange = range,
-        valueString = text(steps * step),
-        onChange = { pref.set(it * step) },
-    )
-}
-
-/** A slider over a value stored in MB, moving in steps of [unit] MB. */
-@Composable
-private fun ScaledSlider(label: String, pref: Preference<Int>, unit: Int, range: IntRange) {
-    val value by pref.collectAsState()
-    val steps = (value / unit).coerceIn(range)
-    SliderItem(
-        label = label,
-        value = steps,
-        valueRange = range,
-        valueString = "${steps * unit} MB",
-        onChange = { pref.set(it * unit) },
-    )
-}
 
 @Composable
 private fun UrlField(label: String, pref: Preference<String>) {
@@ -264,7 +277,7 @@ private fun UrlField(label: String, pref: Preference<String>) {
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
     )
 }
 
@@ -281,7 +294,7 @@ private fun ModelRow(
         installed -> stringResource(MR.strings.ai_model_installed)
         else -> stringResource(MR.strings.ai_model_not_installed)
     }
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+    Column(modifier = Modifier.padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp)) {
         Text(text = "$title: $state", style = MaterialTheme.typography.bodyMedium)
         Row {
             TextButton(onClick = onDownload) { Text(stringResource(MR.strings.ai_model_download)) }
