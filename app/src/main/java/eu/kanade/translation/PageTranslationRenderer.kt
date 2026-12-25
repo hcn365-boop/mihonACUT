@@ -83,9 +83,6 @@ object PageTranslationRenderer {
     private const val GROW_MAX_ANGLE = 5f
     private const val BUBBLE_COLOR = Color.WHITE
 
-    /** Blocks whose box is tilted more than this are treated as vertical and drawn straight. */
-    private const val VERTICAL_ANGLE = 85f
-
     /** The white behind a line of the translation: this part of the text size on its left and right (at least 2 px). */
     private const val LINE_BG_PAD_X_FRACTION = 0.12f
     private const val LINE_BG_MIN_PAD_X = 2f
@@ -214,10 +211,9 @@ object PageTranslationRenderer {
         }
 
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), minTextPx, placed.maxNoBreakSize)
-        val angle = if (abs(block.angle) <= VERTICAL_ANGLE) block.angle else 0f
+        // المعيار الوحيد للزاوية هو زاوية ML Kit الأصلية المسجلة على الكتلة (أو الموروثة لها)
+        val angle = block.angle
 
-        // the white behind each line of the translation, on its own. The unused space between the text and the
-        // box of the block (left and right of every line, above the first line, below the last) is cut by trimFraction
         val halfLayoutW = layout.width / 2f
         val halfLayoutH = layout.height / 2f
         val fullHalfW = max(halfLayoutW, width / 2f)
@@ -235,23 +231,21 @@ object PageTranslationRenderer {
             val tightTop = (-halfLayoutH + layout.getLineTop(lineIdx) - LINE_BG_PAD_Y).coerceAtLeast(-halfLayoutH)
             val tightBottom = (-halfLayoutH + layout.getLineBottom(lineIdx) + LINE_BG_PAD_Y).coerceAtMost(halfLayoutH)
 
-            val left = -fullHalfW + (tightLeft + fullHalfW) * trimFraction
-            val right = fullHalfW - (fullHalfW - tightRight) * trimFraction
-            val top = if (order == 0) -fullHalfH + (tightTop + fullHalfH) * trimFraction else tightTop
-            val bottom = if (order == visibleLines.lastIndex) {
+            val bgLeft = -fullHalfW + (tightLeft + fullHalfW) * trimFraction
+            val bgRight = fullHalfW - (fullHalfW - tightRight) * trimFraction
+            val bgTop = if (order == 0) -fullHalfH + (tightTop + fullHalfH) * trimFraction else tightTop
+            val bgBottom = if (order == visibleLines.lastIndex) {
                 fullHalfH - (fullHalfH - tightBottom) * trimFraction
             } else {
                 tightBottom
             }
             lineBackgrounds.add(
-                RectF(left, top, max(left + MIN_BOX_PX, right), max(top + MIN_BOX_PX, bottom)),
+                RectF(bgLeft, bgTop, max(bgLeft + MIN_BOX_PX, bgRight), max(bgTop + MIN_BOX_PX, bgBottom)),
             )
         }
 
-        // the white that hides the original text: one box for each of its lines (the whole box if not known)
         val protectedBounds = BlockBoundsRegistry.get(block)
         val coverRects = if (protectedBounds == null) {
-            // no data about the original text: cover the box of the block rather than leave the text visible
             listOf(
                 RectF(
                     max(0f, block.x * scale),
@@ -262,7 +256,6 @@ object PageTranslationRenderer {
             )
         } else {
             val hasLines = protectedBounds.lines.isNotEmpty()
-            // the box of the detector alone is covered as it is: no shrinking and no extra margin
             val ownBox = protectedBounds.fromDetector && !hasLines
             val coverPadX = if (ownBox) 0f else protectedBounds.symWidth * MLKIT_COVER_PAD_X_FRACTION
             val coverPadY = if (ownBox) 0f else protectedBounds.symHeight * MLKIT_COVER_PAD_Y_FRACTION
@@ -285,7 +278,6 @@ object PageTranslationRenderer {
         )
     }
 
-    /** Hides the original text line by line, then puts a white background behind each line of the translation. */
     private fun drawBackgrounds(
         canvas: Canvas,
         item: PreparedBlock,
@@ -400,7 +392,7 @@ object PageTranslationRenderer {
         floor(width * FIT_SAFETY * MEASURE_SIZE / longest)
 
     private fun canGrow(block: TranslationBlock): Boolean =
-        abs(block.angle) <= GROW_MAX_ANGLE || abs(block.angle) > VERTICAL_ANGLE
+        abs(block.angle) <= GROW_MAX_ANGLE || abs(block.angle) > 85f
 
     private fun roomAround(rects: List<RectF>, index: Int, canvasWidth: Float): Pair<Float, Float> {
         val box = rects[index]
