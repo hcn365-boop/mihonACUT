@@ -65,6 +65,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
     /** The decoding of a page of a webtoon that has not finished; a newer image makes it useless. */
     private var loadRequest: Disposable? = null
 
+    /** The decoding of an animated page that has not finished; a newer image makes it useless. */
+    private var animRequest: Disposable? = null
+
+    /** Monotonic token to ignore late callbacks from recycled or superseded requests. */
+    private var requestGeneration: Long = 0
+
     /** The zoom and place of the image that is being replaced, applied when the new image is ready. */
     private var pendingRestore: ViewState? = null
 
@@ -107,15 +113,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
             if (isReady) {
                 landscapeZoom(forward)
             } else {
+                val gen = requestGeneration
                 setOnImageEventListener(
                     object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                         override fun onReady() {
+                            if (gen != requestGeneration) return
                             setupZoom(config)
                             landscapeZoom(forward)
                             this@ReaderPageImageView.onImageLoaded()
                         }
 
                         override fun onImageLoadError(e: Exception) {
+                            if (gen != requestGeneration) return
                             onImageLoadError(e)
                         }
                     },
@@ -201,12 +210,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     fun recycle() {
+        requestGeneration++
         loadRequest?.dispose()
         loadRequest = null
+        animRequest?.dispose()
+        animRequest = null
         pendingRestore = null
         pageView?.let {
             when (it) {
-                is SubsamplingScaleImageView -> it.recycle()
+                is SubsamplingScaleImageView -> {
+                    it.setOnImageEventListener(null)
+                    it.recycle()
+                }
                 is AppCompatImageView -> it.dispose()
             }
             it.isVisible = false
@@ -257,7 +272,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
      */
     private fun pan(fn: (PointF, SubsamplingScaleImageView) -> PointF) {
         (pageView as? SubsamplingScaleImageView)?.let { view ->
-
             val target = fn(view.center ?: return, view)
             view.animateCenter(target)!!
                 .withEasing(EASE_OUT_QUAD)
@@ -269,8 +283,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     private fun prepareNonAnimatedImageView() {
         // A request still running for an older image must not show its result after this one.
+        requestGeneration++
         loadRequest?.dispose()
         loadRequest = null
+        animRequest?.dispose()
+        animRequest = null
         if (pageView is SubsamplingScaleImageView) return
         removeView(pageView)
 
@@ -325,6 +342,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         data: Any,
         config: Config,
     ) = (pageView as? SubsamplingScaleImageView)?.apply {
+        val currentGen = ++requestGeneration
         setDoubleTapZoomDuration(config.zoomDuration.getSystemScaledDuration())
         setMinimumScaleType(config.minimumScaleType)
         setMinimumDpi(1) // Just so that very small image will be fit for initial load
@@ -332,6 +350,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         setOnImageEventListener(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
+                    if (currentGen != requestGeneration) return
                     setupZoom(config)
                     val restored = restorePendingState()
                     if (!restored && isVisibleOnScreen()) landscapeZoom(true)
@@ -339,6 +358,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 }
 
                 override fun onImageLoadError(e: Exception) {
+                    if (currentGen != requestGeneration) return
                     this@ReaderPageImageView.onImageLoadError(e)
                 }
             },
@@ -346,11 +366,20 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         when (data) {
             is Bitmap -> {
+                if (data.isRecycled) {
+                    onImageLoadError(IllegalStateException("Recycled bitmap"))
+                    return@apply
+                }
                 setImage(ImageSource.bitmap(data))
                 isVisible = true
             }
             is BitmapDrawable -> {
-                setImage(ImageSource.bitmap(data.bitmap))
+                val bmp = data.bitmap
+                if (bmp == null || bmp.isRecycled) {
+                    onImageLoadError(IllegalStateException("Recycled bitmap drawable"))
+                    return@apply
+                }
+                setImage(ImageSource.bitmap(bmp))
                 isVisible = true
             }
             is BufferedSource -> {
@@ -366,13 +395,19 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .diskCachePolicy(CachePolicy.DISABLED)
                     .target(
                         onSuccess = { result ->
-                            val image = result as BitmapImage
-                            setImage(ImageSource.bitmap(image.bitmap))
+                            if (currentGen != requestGeneration) return@target
+                            val bmp = (result as? BitmapImage)?.bitmap
+                            if (bmp == null || bmp.isRecycled) {
+                                onImageLoadError(IllegalStateException("Recycled or non-bitmap Coil result"))
+                                return@target
+                            }
+                            setImage(ImageSource.bitmap(bmp))
                             isVisible = true
                         },
                     )
                     .listener(
                         onError = { _, result ->
+                            if (currentGen != requestGeneration) return@listener
                             onImageLoadError(result.throwable)
                         },
                     )
@@ -391,6 +426,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun prepareAnimatedImageView() {
+        requestGeneration++
+        loadRequest?.dispose()
+        loadRequest = null
+        animRequest?.dispose()
+        animRequest = null
         if (pageView is AppCompatImageView) return
         removeView(pageView)
 
@@ -433,6 +473,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         data: Any,
         config: Config,
     ) = (pageView as? AppCompatImageView)?.apply {
+        animRequest?.dispose()
+        val currentGen = ++requestGeneration
         if (this is PhotoView) {
             setZoomTransitionDuration(config.zoomDuration.getSystemScaledDuration())
         }
@@ -443,6 +485,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             .diskCachePolicy(CachePolicy.DISABLED)
             .target(
                 onSuccess = { result ->
+                    if (currentGen != requestGeneration) return@target
                     val drawable = result.asDrawable(context.resources)
                     setImageDrawable(drawable)
                     (drawable as? Animatable)?.start()
@@ -452,12 +495,13 @@ open class ReaderPageImageView @JvmOverloads constructor(
             )
             .listener(
                 onError = { _, result ->
+                    if (currentGen != requestGeneration) return@listener
                     onImageLoadError(result.throwable)
                 },
             )
             .crossfade(false)
             .build()
-        context.imageLoader.enqueue(request)
+        animRequest = context.imageLoader.enqueue(request)
     }
 
     private fun Int.getSystemScaledDuration(): Int {
