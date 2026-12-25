@@ -17,6 +17,7 @@ import eu.kanade.translation.recognizer.HybridTextRecognizer
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import java.util.Collections
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -31,7 +32,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlin.coroutines.cancellation.CancellationException
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
@@ -571,8 +571,9 @@ class PageTextExtractor(
         )
 
         val cropBoxes = deduplicateTileBoxes(reads.flatMap { it.second })
-        val symWidth = medianOrDefault((existing + cropBoxes).map { it.symWidth })
-        val symHeight = medianOrDefault((existing + cropBoxes).map { it.symHeight })
+        val angleSources = existing + cropBoxes
+        val symWidth = medianOrDefault(angleSources.map { it.symWidth })
+        val symHeight = medianOrDefault(angleSources.map { it.symHeight })
         val detectorBoxes = reads.filter { it.second.isEmpty() }.map { (region, _) ->
             OcrBox(
                 text = "",
@@ -582,6 +583,7 @@ class PageTextExtractor(
                 height = region.height,
                 symWidth = symWidth,
                 symHeight = symHeight,
+                angle = findMlKitAngleForRegion(region, angleSources),
                 isDetectorRegion = true,
             )
         }
@@ -590,6 +592,28 @@ class PageTextExtractor(
                 "${cropBoxes.size} boxes from crops, ${detectorBoxes.size} detector-only"
         }
         return MissedBoxes(cropBoxes, detectorBoxes)
+    }
+
+    private fun findMlKitAngleForRegion(
+        region: BubbleDetector.Box,
+        mlBoxes: List<OcrBox>,
+    ): Float {
+        if (mlBoxes.isEmpty()) return 0f
+
+        val intersecting = mlBoxes.filter { intersectsRegion(region, it) }
+        if (intersecting.isNotEmpty()) {
+            return intersecting.maxByOrNull { boxInsideRegionFraction(it, region) }?.angle ?: 0f
+        }
+
+        val regCenterX = region.x + region.width / 2f
+        val regCenterY = region.y + region.height / 2f
+        return mlBoxes.minByOrNull { box ->
+            val cx = box.x + box.width / 2f
+            val cy = box.y + box.height / 2f
+            val dx = cx - regCenterX
+            val dy = cy - regCenterY
+            dx * dx + dy * dy
+        }?.angle ?: 0f
     }
 
     private fun snapToDetectorBoxes(
@@ -1449,6 +1473,15 @@ internal object TextBlockMerger {
 
         val joinedTranslation = ordered.joinToString(" ") { it.translation.trim() }.trim()
 
+        val boundsA = BlockBoundsRegistry.get(a)
+        val boundsB = BlockBoundsRegistry.get(b)
+        val mergedAngle = when {
+            boundsA != null && !boundsA.fromDetector -> boundsA.angle
+            boundsB != null && !boundsB.fromDetector -> boundsB.angle
+            a.text.length >= b.text.length -> a.angle
+            else -> b.angle
+        }
+
         val merged = TranslationBlock(
             text = joinedText,
             translation = joinedTranslation,
@@ -1456,13 +1489,11 @@ internal object TextBlockMerger {
             height = maxY - minY,
             x = minX,
             y = minY,
-            angle = if (a.text.length >= b.text.length) a.angle else b.angle,
+            angle = mergedAngle,
             symWidth = (a.symWidth * a.text.length + b.symWidth * b.text.length) / totalLen,
             symHeight = (a.symHeight * a.text.length + b.symHeight * b.text.length) / totalLen,
         )
 
-        val boundsA = BlockBoundsRegistry.get(a)
-        val boundsB = BlockBoundsRegistry.get(b)
         val unionRect = when {
             boundsA != null && boundsB != null -> RectF(boundsA.rect).apply { union(boundsB.rect) }
             boundsA != null -> RectF(boundsA.rect)
