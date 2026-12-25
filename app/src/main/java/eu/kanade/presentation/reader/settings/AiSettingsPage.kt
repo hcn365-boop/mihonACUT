@@ -52,12 +52,6 @@ internal fun ColumnScope.UpscalePage(viewModel: ReaderSettingsViewModel) {
 internal fun ColumnScope.TranslatePage(viewModel: ReaderSettingsViewModel) {
     val prefs = MangaScope(viewModel.preferences)
     val translateOn by prefs.translateEnabled.collectAsState()
-    if (translateOn) {
-        CheckboxItem(
-            label = stringResource(MR.strings.ai_translate_show_original),
-            pref = prefs.translateShowOriginal,
-        )
-    }
     TranslationSection(prefs, inReader = true)
     if (translateOn) {
         OcrAdvancedSection(prefs)
@@ -128,37 +122,49 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         }
     }
 
-    CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
     // The model comes first: it has to be on the phone before colorizing can work.
-    ModelRow(
-        title = stringResource(MR.strings.ai_colorizer_model),
-        installed = colorizerInstalled,
-        status = status,
-        onDownload = { download() },
-        onImport = {
-            importLauncher.launch(arrayOf("*/*"))
-        },
-    )
+    SettingsCard {
+        CheckboxItem(label = stringResource(MR.strings.ai_colorize_enabled), pref = prefs.colorizeEnabled)
+        ModelRow(
+            title = stringResource(MR.strings.ai_colorizer_model),
+            installed = colorizerInstalled,
+            status = status,
+            onDownload = { download() },
+            onImport = {
+                importLauncher.launch(arrayOf("*/*"))
+            },
+        )
+    }
     if (enabled) {
-        PrefSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
-        ScaledPrefSlider(
-            label = stringResource(MR.strings.ai_colorize_sharpness_boost),
-            pref = prefs.colorizeHueShift,
-            unit = 20,
-            range = 0..18,
-        )
         val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
-        CheckboxItem(
-            label = stringResource(MR.strings.ai_colorize_saturation_enabled),
-            pref = prefs.colorizeSaturationEnabled,
-        )
-        if (saturationOn) {
-            PrefSlider(stringResource(MR.strings.ai_colorize_saturation), prefs.colorizeSaturation, 100..200) { "$it%" }
+        SettingsCard {
+            PrefSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
+            ScaledPrefSlider(
+                label = stringResource(MR.strings.ai_colorize_sharpness_boost),
+                pref = prefs.colorizeHueShift,
+                unit = 20,
+                range = 0..18,
+            )
         }
-        PrefSlider(stringResource(MR.strings.ai_colorize_overlay_alpha), prefs.colorizeOverlayAlpha, 0..255) {
-            "${it * 100 / 255}%"
+        SettingsCard {
+            CheckboxItem(
+                label = stringResource(MR.strings.ai_colorize_saturation_enabled),
+                pref = prefs.colorizeSaturationEnabled,
+            )
+            if (saturationOn) {
+                PrefSlider(
+                    stringResource(MR.strings.ai_colorize_saturation),
+                    prefs.colorizeSaturation,
+                    100..200,
+                ) { "$it%" }
+            }
         }
-        CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
+        SettingsCard {
+            PrefSlider(stringResource(MR.strings.ai_colorize_overlay_alpha), prefs.colorizeOverlayAlpha, 0..255) {
+                "${it * 100 / 255}%"
+            }
+            CheckboxItem(label = stringResource(MR.strings.ai_colorize_use_sam), pref = prefs.colorizeUseSam)
+        }
     }
 
     AdvancedSettings(changed = listOf(prefs.colorizeMaxMegapixels, prefs.colorizePreloadCount)) {
@@ -184,19 +190,28 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
     val normalize by prefs.upscaleNormalizeEnabled.collectAsState()
     val finalPass by prefs.upscaleFinalPassEnabled.collectAsState()
 
-    CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
-    SettingsNote(stringResource(MR.strings.ai_upscale_pipeline_order))
+    SettingsCard {
+        CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
+        SettingsNote(stringResource(MR.strings.ai_upscale_pipeline_order))
+    }
 
-    CheckboxItem(label = stringResource(MR.strings.ai_upscale_shrink_enabled), pref = prefs.upscaleNormalizeEnabled)
-    if (normalize) {
-        PrefSlider(stringResource(MR.strings.ai_upscale_shrink_side), prefs.upscaleNormalizeShortSide, 600..1600) {
-            "$it px"
+    SettingsCard {
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_upscale_shrink_enabled),
+            pref = prefs.upscaleNormalizeEnabled,
+        )
+        if (normalize) {
+            PrefSlider(stringResource(MR.strings.ai_upscale_shrink_side), prefs.upscaleNormalizeShortSide, 600..1600) {
+                "$it px"
+            }
         }
     }
 
-    UpscalerModelsSection(prefs, showUrl = false) // steps 2 and 3
+    UpscalerModelsSection(prefs, showUrl = false) // steps 2 and 3, each in its own box
 
-    CheckboxItem(label = stringResource(MR.strings.ai_upscale_final_pass), pref = prefs.upscaleFinalPassEnabled)
+    SettingsCard {
+        CheckboxItem(label = stringResource(MR.strings.ai_upscale_final_pass), pref = prefs.upscaleFinalPassEnabled)
+    }
 
     AdvancedSettings(changed = upscaleAdvancedPrefs(prefs)) {
         if (finalPass) {
