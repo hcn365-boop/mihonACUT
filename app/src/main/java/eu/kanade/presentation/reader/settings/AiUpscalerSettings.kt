@@ -27,6 +27,7 @@ import eu.kanade.tachiyomi.ui.reader.colorize.Anime4kModels
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import kotlin.coroutines.cancellation.CancellationException
@@ -36,7 +37,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * upscale model). A model that is not on the phone yet is downloaded as soon as it is picked.
  */
 @Composable
-internal fun UpscalerModelsSection(prefs: AiPrefs) {
+internal fun UpscalerModelsSection(prefs: AiPrefs, showUrl: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val restore by prefs.upscaleRestoreModel.collectAsState()
@@ -100,12 +101,14 @@ internal fun UpscalerModelsSection(prefs: AiPrefs) {
     )
 
     val scale = Anime4kModels.scaleOf(restore) * Anime4kModels.scaleOf(main)
-    Text(
-        text = if (status.isNotEmpty()) status else stringResource(MR.strings.ai_upscale_scale_summary, scale),
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-    )
+    SettingsNote(if (status.isNotEmpty()) status else stringResource(MR.strings.ai_upscale_scale_summary, scale))
 
+    if (showUrl) UpscalerModelsUrlField(prefs)
+}
+
+/** The address the Anime4K models are downloaded from. */
+@Composable
+internal fun UpscalerModelsUrlField(prefs: AiPrefs) {
     val baseUrl by prefs.upscaleModelsBaseUrl.collectAsState()
     OutlinedTextField(
         value = baseUrl,
@@ -114,7 +117,7 @@ internal fun UpscalerModelsSection(prefs: AiPrefs) {
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
     )
 }
 
@@ -125,7 +128,7 @@ private fun PickRow(label: String, current: String, items: List<Pair<String, Str
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
