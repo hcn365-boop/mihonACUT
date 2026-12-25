@@ -33,18 +33,18 @@ class WordFitOptions(
      * (0.85 = 85%). Kept between 40% and 200%.
      */
     minSizeFraction: Float = 0.85f,
-    /** How much wider than the original box a box may become (1.6 = 60% wider). Kept between 0% and 150%. */
-    maxExpandFactor: Float = 1.6f,
+    /** How much wider than the original box a box may become (2.0 = 100% wider). Kept between 0% and 150%. */
+    maxExpandFactor: Float = 2.0f,
     val targetLanguage: TextTranslatorLanguage? = null,
     /** The smallest text size in pixels, whatever the size of the original text. */
-    minTextPx: Int = 18,
+    minTextPx: Int = 17,
     /**
      * How much of the unused space around the white behind the lines of the translation is cut away, from 0
      * (nothing: every line is as wide as the box of the block) to 1 (everything: the white hugs the text). It
      * counts on the left and right of every line, above the first line and below the last one. With 0.5 and
      * 10 px of unused space above the text, 5 px are cut.
      */
-    bubbleTrimFraction: Float = 0.5f,
+    bubbleTrimFraction: Float = 1f,
 ) {
     val minSizeFraction: Float = minSizeFraction.coerceIn(0.40f, 2.00f)
     val maxExpandFactor: Float = maxExpandFactor.coerceIn(1.0f, 2.5f)
