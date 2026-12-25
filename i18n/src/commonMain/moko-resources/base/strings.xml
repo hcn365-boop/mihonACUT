@@ -1114,6 +1114,24 @@
     <string name="ai_colorize_saturation_enabled">Boost color saturation of processed pages</string>
     <string name="ai_colorize_saturation">Saturation</string>
     <string name="ai_colorize_overlay_alpha">Light filter over colorized pages (0% = no filter)</string>
+    <string name="ai_advanced_settings">Advanced settings</string>
+    <string name="ai_advanced_changed">%1$d changed from the default</string>
+    <string name="ai_advanced_all_default">All at their default values</string>
+    <string name="ai_reset_defaults">Reset to default values</string>
+    <string name="ai_reset_defaults_title">Reset to default values?</string>
+    <string name="ai_reset_defaults_message">The sliders and advanced options of this tab go back to their default values. Switches that turn a feature on or off, languages, models, links and keys are not changed.</string>
+    <string name="ai_section_languages">Languages</string>
+    <string name="ai_section_reading_translation">Reading and translation</string>
+    <string name="ai_section_text_reading">Finding and reading the text</string>
+    <string name="ai_section_translation_filters">Language detection and filters</string>
+    <string name="ai_section_translation_requests">Requests and loading</string>
+    <string name="ai_memory_cache_title">Memory and cache</string>
+    <string name="ai_accel_advanced_title">Threads and hardware options</string>
+    <string name="ai_translate_pages_per_request_hint">The most pages sent to the translator in one request.</string>
+    <string name="ai_translate_max_chars_hint">A request is sent as soon as it holds this much text.</string>
+    <string name="ai_translate_max_wait_hint">How long pages wait for others to join their request. Shorter is faster but sends more requests.</string>
+    <string name="ai_translate_preload_hint">Pages read and translated in the background ahead of the one you are on. More uses more battery and data.</string>
+    <string name="ai_translate_collision_padding_hint">How much the box of each text block grows before the translation is placed in it.</string>
     <string name="ai_colorize_use_sam">Use the SAM features guide</string>
     <string name="ai_colorizer_model">Colorizer model</string>
     <string name="ai_colorizer_model_url">Colorizer model link</string>
