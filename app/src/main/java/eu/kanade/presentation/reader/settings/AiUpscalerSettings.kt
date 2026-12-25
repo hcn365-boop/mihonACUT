@@ -85,23 +85,26 @@ internal fun UpscalerModelsSection(prefs: AiPrefs, showUrl: Boolean = true) {
 
     val noneLabel = stringResource(MR.strings.none)
 
-    PickRow(
-        label = stringResource(MR.strings.ai_upscale_clean_step),
-        current = label(restore, Anime4kModels.restore, noneLabel),
-        items = listOf("" to noneLabel) +
-            Anime4kModels.restore.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
-        onPick = { pick(prefs.upscaleRestoreModel, it) },
-    )
-    PickRow(
-        label = stringResource(MR.strings.ai_upscale_step),
-        current = label(main, Anime4kModels.upscale, noneLabel),
-        items = listOf("" to noneLabel) +
-            Anime4kModels.upscale.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
-        onPick = { pick(prefs.upscaleMainModel, it) },
-    )
-
-    val scale = Anime4kModels.scaleOf(restore) * Anime4kModels.scaleOf(main)
-    SettingsNote(if (status.isNotEmpty()) status else stringResource(MR.strings.ai_upscale_scale_summary, scale))
+    SettingsCard {
+        PickRow(
+            label = stringResource(MR.strings.ai_upscale_clean_step),
+            current = label(restore, Anime4kModels.restore, noneLabel),
+            items = listOf("" to noneLabel) +
+                Anime4kModels.restore.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
+            onPick = { pick(prefs.upscaleRestoreModel, it) },
+        )
+    }
+    SettingsCard {
+        PickRow(
+            label = stringResource(MR.strings.ai_upscale_step),
+            current = label(main, Anime4kModels.upscale, noneLabel),
+            items = listOf("" to noneLabel) +
+                Anime4kModels.upscale.map { it.name to (if (installed(it.name)) "✓ " else "") + it.label },
+            onPick = { pick(prefs.upscaleMainModel, it) },
+        )
+        val scale = Anime4kModels.scaleOf(restore) * Anime4kModels.scaleOf(main)
+        SettingsNote(if (status.isNotEmpty()) status else stringResource(MR.strings.ai_upscale_scale_summary, scale))
+    }
 
     if (showUrl) UpscalerModelsUrlField(prefs)
 }
