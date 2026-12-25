@@ -50,21 +50,21 @@ class TranslationConfig(
     val bubbleDetector: Boolean = true,
     val bubbleFreeText: Boolean = true,
     /** Detected lettering counts as already read when ML Kit's boxes cover this part of it (0..1). */
-    val bubbleCoveredFraction: Float = 0.35f,
+    val bubbleCoveredFraction: Float = 0.9f,
     /** The bubble detector comes first: ML Kit does not read the whole page, only the detected regions. */
     val bubbleFirst: Boolean = false,
     /** A detector region replaces a single ML Kit box when this part of the box lies inside it (0..1). */
-    val bubbleFullCoverFraction: Float = 0.7f,
+    val bubbleFullCoverFraction: Float = 0.9f,
     /** A word of the translation is never cut across lines (see [WordFitOptions]). */
     val wordFit: Boolean = true,
     /** The smallest text size before the box is widened, as a part of the size of the original characters. */
     val wordFitMinSize: Float = 0.85f,
-    /** How much wider than the original a box may become (1.6 = 60% wider). */
-    val wordFitMaxExpand: Float = 1.6f,
+    /** How much wider than the original a box may become (2.0 = 100% wider). */
+    val wordFitMaxExpand: Float = 2.0f,
     /** The smallest size of the translated text, in pixels. */
-    val minTextPx: Int = 18,
+    val minTextPx: Int = 17,
     /** How much of the unused space of a bubble is cut away on each side, from 0 (none) to 1 (all). */
-    val bubbleTrim: Float = 0.5f,
+    val bubbleTrim: Float = 1.0f,
     /** How strongly boxes of text close to each other are joined into one bubble. */
     val merge: MergeOptions = MergeOptions(),
 ) {
@@ -113,7 +113,7 @@ class AiSnapshot(
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
     /** Pre-colorize sharpness & color boost slider value (0..360); 0 leaves input unchanged. */
-    val colorizeHueShift: Float = 0f,
+    val colorizeHueShift: Float = 180f,
     val colorizeMaxPixels: Long = 12_000_000L,
     val upscaleEnabled: Boolean = false,
     val restoreModelActive: Boolean = false,
@@ -154,11 +154,11 @@ class AiSnapshot(
     val translation: TranslationConfig? = null,
     /** The translation is on but hidden to show the pages as they are. Only the reader's snapshot is ever hidden. */
     val translationHidden: Boolean = false,
-    val translateCollisionPadding: Float = 1.3f,
+    val translateCollisionPadding: Float = 1.0f,
     /** 1 = colors as they are; more makes the colors of processed pages stronger. */
-    val saturation: Float = 1.3f,
+    val saturation: Float = 1.5f,
     /** How strongly the light filter over colorized pages is mixed in, 0 (no filter) to 255. */
-    val colorizeOverlayAlpha: Int = 80,
+    val colorizeOverlayAlpha: Int = 141,
     /** The manga this snapshot is for, when it is not the one in [MangaTranslationContext] (post-download jobs). */
     val mangaTitle: String? = null,
     val mangaSourceLang: String? = null,
