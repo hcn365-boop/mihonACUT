@@ -12,7 +12,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,10 +53,12 @@ fun TabbedDialog(
 
         Column {
             Row {
-                PrimaryTabRow(
+                // The tabs keep the width of their text and the row scrolls, so no title is cut when there are many.
+                PrimaryScrollableTabRow(
                     modifier = Modifier.weight(1f),
                     selectedTabIndex = pagerState.currentPage,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    edgePadding = 8.dp,
                 ) {
                     tabTitles.fastForEachIndexed { index, tab ->
                         Tab(
