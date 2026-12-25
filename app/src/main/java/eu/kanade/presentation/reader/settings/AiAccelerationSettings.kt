@@ -33,10 +33,12 @@ import tachiyomi.presentation.core.util.collectAsState
  */
 @Composable
 internal fun AccelerationSection(prefs: AiPrefs) {
-    SettingsNote(stringResource(MR.strings.ai_accel_summary))
-    AccelerationRow(stringResource(MR.strings.ai_colorize_runs_on), prefs.colorizeAcceleration)
-    AccelerationRow(stringResource(MR.strings.ai_upscale_runs_on), prefs.upscaleAcceleration)
-    SettingsNote(stringResource(MR.strings.ai_accel_backends_desc))
+    SettingsCard {
+        SettingsNote(stringResource(MR.strings.ai_accel_summary))
+        AccelerationRow(stringResource(MR.strings.ai_colorize_runs_on), prefs.colorizeAcceleration)
+        AccelerationRow(stringResource(MR.strings.ai_upscale_runs_on), prefs.upscaleAcceleration)
+        SettingsNote(stringResource(MR.strings.ai_accel_backends_desc))
+    }
 
     val autoLabel = stringResource(MR.strings.label_auto)
     AdvancedSettings(
