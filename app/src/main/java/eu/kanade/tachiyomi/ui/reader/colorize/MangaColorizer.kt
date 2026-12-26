@@ -22,6 +22,44 @@ import org.opencv.imgproc.Imgproc
 import tachiyomi.core.common.util.system.logcat
 
 /**
+ * What the smart saturation does. Every share is 0..1 (a brightness is 0..1 too). The defaults are the values the
+ * filter was written with.
+ */
+data class SmartSaturationParams(
+    /** The part of a boost above 100% that is applied (0.45 = 45% of it). */
+    val boost: Float = 0.45f,
+    /** How much saturation is taken away in bright areas, at full protection. */
+    val highlightStrength: Float = 0.70f,
+    /** Brightness where the protection of bright areas starts, and where it is full. */
+    val highlightStart: Float = 0.65f,
+    val highlightEnd: Float = 0.96f,
+    /** How much saturation is taken away from colors that are already strong. */
+    val colorfulGuard: Float = 0.45f,
+    /** How much saturation is taken away in the darkest areas. */
+    val shadowGuard: Float = 0.20f,
+    /** The most any single color may be boosted (1.15 = 115%). */
+    val maxFactor: Float = 1.15f,
+    /** The share of colored pixels that may reach the maximum before the boost is lowered for the page. */
+    val clipTarget: Float = 0.03f,
+    /** The lowest value the page guard may bring the boost down to. */
+    val guardFloor: Float = 0.55f,
+) {
+    /** Short text of the values, part of the name of the saved pages. */
+    val signature: String
+        get() = listOf(
+            boost,
+            highlightStrength,
+            highlightStart,
+            highlightEnd,
+            colorfulGuard,
+            shadowGuard,
+            maxFactor,
+            clipTarget,
+            guardFloor,
+        ).joinToString("-") { (it * 100).roundToInt().toString() }
+}
+
+/**
  * Runs the Manga Light V6 generator (v6_generator.onnx) on a page.
  *
  * Dynamically scales input dimensions to preserve aspect ratio within [MIN_SIDE..MAX_SIDE]
@@ -30,6 +68,7 @@ import tachiyomi.core.common.util.system.logcat
  *
  * Not thread safe: call it from one coroutine at a time.
  */
+
 class MangaColorizer(
     modelFile: File,
     acceleration: Acceleration = Acceleration.CPU,
@@ -155,13 +194,14 @@ class MangaColorizer(
         chroma: Chroma,
         intensity: Float = 1f,
         smartSaturation: Float = 1f,
+        smartParams: SmartSaturationParams = SmartSaturationParams(),
     ): Bitmap {
         require(intensity in 0f..1.2f) { "intensity must be within 0..1.2" }
         return measureStep("render(${input.width}x${input.height}, chroma=${chroma.width}x${chroma.height}, intensity=$intensity, smartSat=$smartSaturation)") {
             Mats().use { m ->
                 val rgba = m.mat()
                 toMat(input, rgba)
-                renderFromRgba(m, rgba, input.width, input.height, chroma, intensity, smartSaturation)
+                renderFromRgba(m, rgba, input.width, input.height, chroma, intensity, smartSaturation, smartParams)
             }
         }
     }
@@ -174,6 +214,7 @@ class MangaColorizer(
         chroma: Chroma,
         intensity: Float = 1f,
         smartSaturation: Float = 1f,
+        smartParams: SmartSaturationParams = SmartSaturationParams(),
     ): Bitmap {
         require(intensity in 0f..1.2f) { "intensity must be within 0..1.2" }
         require(chroma.width > 0 && chroma.height > 0 && chroma.rgb.size == chroma.width * chroma.height * 3) {
@@ -194,7 +235,7 @@ class MangaColorizer(
 
             // Apply smart saturation at the small model resolution (shortSide ~ 512) before upscaling.
             if (smartSaturation != 1f) {
-                applyOnePassSmartSaturation(m, modelRgb, smartSaturation)
+                applyOnePassSmartSaturation(m, modelRgb, smartSaturation, smartParams)
             }
 
             val modelY = m.mat()
@@ -313,19 +354,20 @@ class MangaColorizer(
         m: Mats,
         rgbMat: Mat,
         requestedSaturation: Float,
+        p: SmartSaturationParams,
     ) {
         val rows = rgbMat.rows()
         val cols = rgbMat.cols()
         if (rows <= 0 || cols <= 0) return
 
         val sat = requestedSaturation.coerceIn(0f, 2f)
-        val baseFactor = if (sat <= 1f) sat else 1f + (sat - 1f) * 0.45f
-        val pageGuard = estimateGuardFromProbe(m, rgbMat, baseFactor)
-        val effectiveBase = (baseFactor * pageGuard).coerceIn(0f, 1.15f)
+        val baseFactor = if (sat <= 1f) sat else 1f + (sat - 1f) * p.boost
+        val pageGuard = estimateGuardFromProbe(m, rgbMat, baseFactor, p)
+        val effectiveBase = (baseFactor * pageGuard).coerceIn(0f, p.maxFactor)
 
         val bandRows = 64
         val bandBuf = FloatArray(cols * bandRows * 3)
-        val invLumaSpan = 1f / (HIGH_LUMA_END - HIGH_LUMA_START)
+        val invLumaSpan = 1f / (p.highlightEnd - p.highlightStart).coerceAtLeast(MIN_LUMA_SPAN)
 
         var y = 0
         while (y < rows) {
@@ -343,12 +385,12 @@ class MangaColorizer(
                 val yLuma = 0.299f * r + 0.587f * g + 0.114f * b
                 val chroma = (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))).coerceIn(0f, 1f)
 
-                val lumaT = ((yLuma - HIGH_LUMA_START) * invLumaSpan).coerceIn(0f, 1f)
-                val lumaGuard = 1f - 0.70f * (lumaT * lumaT * (3f - 2f * lumaT))
-                val chromaGuard = 1f - 0.45f * chroma
-                val shadowGuard = 0.80f + 0.20f * (yLuma * 5f).coerceIn(0f, 1f)
+                val lumaT = ((yLuma - p.highlightStart) * invLumaSpan).coerceIn(0f, 1f)
+                val lumaGuard = 1f - p.highlightStrength * (lumaT * lumaT * (3f - 2f * lumaT))
+                val chromaGuard = 1f - p.colorfulGuard * chroma
+                val shadowGuard = (1f - p.shadowGuard) + p.shadowGuard * (yLuma * 5f).coerceIn(0f, 1f)
 
-                val pixelSat = (effectiveBase * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, 1.15f)
+                val pixelSat = (effectiveBase * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, p.maxFactor)
 
                 bandBuf[i] = (yLuma + (r - yLuma) * pixelSat).coerceIn(0f, 1f)
                 bandBuf[i + 1] = (yLuma + (g - yLuma) * pixelSat).coerceIn(0f, 1f)
@@ -372,6 +414,7 @@ class MangaColorizer(
         m: Mats,
         rgbMat: Mat,
         baseFactor: Float,
+        p: SmartSaturationParams,
     ): Float {
         val srcW = rgbMat.cols()
         val srcH = rgbMat.rows()
@@ -389,7 +432,7 @@ class MangaColorizer(
         probe.get(0, 0, buf)
         m.free(probe)
 
-        val invLumaSpan = 1f / (HIGH_LUMA_END - HIGH_LUMA_START)
+        val invLumaSpan = 1f / (p.highlightEnd - p.highlightStart).coerceAtLeast(MIN_LUMA_SPAN)
         var coloredCount = 0
         var nearClipCount = 0
         var i = 0
@@ -401,11 +444,11 @@ class MangaColorizer(
             val yLuma = 0.299f * r + 0.587f * g + 0.114f * b
             val chroma = (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))).coerceIn(0f, 1f)
 
-            val lumaT = ((yLuma - HIGH_LUMA_START) * invLumaSpan).coerceIn(0f, 1f)
-            val lumaGuard = 1f - 0.70f * (lumaT * lumaT * (3f - 2f * lumaT))
-            val chromaGuard = 1f - 0.45f * chroma
-            val shadowGuard = 0.80f + 0.20f * (yLuma * 5f).coerceIn(0f, 1f)
-            val pixelSat = (baseFactor * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, 1.15f)
+            val lumaT = ((yLuma - p.highlightStart) * invLumaSpan).coerceIn(0f, 1f)
+            val lumaGuard = 1f - p.highlightStrength * (lumaT * lumaT * (3f - 2f * lumaT))
+            val chromaGuard = 1f - p.colorfulGuard * chroma
+            val shadowGuard = (1f - p.shadowGuard) + p.shadowGuard * (yLuma * 5f).coerceIn(0f, 1f)
+            val pixelSat = (baseFactor * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, p.maxFactor)
 
             val nr = (yLuma + (r - yLuma) * pixelSat).coerceIn(0f, 1f)
             val ng = (yLuma + (g - yLuma) * pixelSat).coerceIn(0f, 1f)
@@ -424,8 +467,8 @@ class MangaColorizer(
 
         if (coloredCount == 0) return 1f
         val clipRatio = nearClipCount.toFloat() / coloredCount.toFloat()
-        return if (clipRatio > TARGET_MAX_255_RATIO) {
-            (TARGET_MAX_255_RATIO / clipRatio).coerceIn(0.55f, 1f)
+        return if (clipRatio > p.clipTarget) {
+            (p.clipTarget / clipRatio).coerceIn(p.guardFloor, 1f)
         } else {
             1f
         }
@@ -518,9 +561,7 @@ class MangaColorizer(
         const val STRIDE = 64
         private const val PRE_REDUCE_FACTOR = 2
 
-        private const val TARGET_MAX_255_RATIO = 0.03f
-        private const val HIGH_LUMA_START = 0.65f
-        private const val HIGH_LUMA_END = 0.96f
+        private const val MIN_LUMA_SPAN = 0.01f
         private const val PROBE_MAX_SIDE = 128
 
         fun computeInferenceSize(srcWidth: Int, srcHeight: Int, dynamic: Boolean = true): Pair<Int, Int> {
