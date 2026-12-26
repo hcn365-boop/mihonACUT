@@ -100,8 +100,6 @@ class MangaColorizer(
 
             var gray = m.mat()
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            // A very big page (e.g. an enlarged one) is first averaged down to twice the model size: that is fast,
-            // while the wide Lanczos filter on millions of pixels is not. The last step is still Lanczos.
             val preWidth = inferW * PRE_REDUCE_FACTOR
             val preHeight = inferH * PRE_REDUCE_FACTOR
             if (gray.cols() > preWidth && gray.rows() > preHeight) {
@@ -184,7 +182,6 @@ class MangaColorizer(
         return measureStep("renderFromRgba(${width}x${height}, chroma=${chroma.width}x${chroma.height}, intensity=$intensity, smartSat=$smartSaturation)") {
             val fullSize = Size(width.toDouble(), height.toDouble())
 
-            // Original luminance (Rec.601), full size, computed directly from RGBA without extra RGB8 copy.
             val rgb = m.mat()
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             rgb.convertTo(rgb, CvType.CV_32FC3, 1.0 / 255.0)
@@ -192,13 +189,11 @@ class MangaColorizer(
             val guideY = m.mat()
             luma(m, rgb, guideY)
 
-            // Model color and luminance at dynamic model resolution (rows = height, cols = width).
             val modelRgb = m.mat(chroma.height, chroma.width, CvType.CV_32FC3)
             modelRgb.put(0, 0, chroma.rgb)
             val modelY = m.mat()
             luma(m, modelRgb, modelY)
 
-            // Upscale model color and luminance directly to page size.
             val fullRgb = m.mat()
             Imgproc.resize(modelRgb, fullRgb, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
             m.free(modelRgb)
@@ -207,7 +202,6 @@ class MangaColorizer(
             Imgproc.resize(modelY, fullY, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
             m.free(modelY)
 
-            // Saturation: scale chroma around upscaled model luminance, before normalizing.
             val colorY3 = m.mat()
             Core.merge(listOf(fullY, fullY, fullY), colorY3)
 
@@ -221,9 +215,9 @@ class MangaColorizer(
             Core.max(satColor, ZERO_SCALAR_3, satColor)
             Core.min(satColor, ONE_SCALAR_3, satColor)
 
-            // Bounded smart saturation derived from the official manga reference stats.
+            // One-pass smart saturation bounded by a low-res sample probe (zero full-page extra passes).
             if (smartSaturation != 1f) {
-                applyBoundedSmartSaturation(satColor, smartSaturation, satColor)
+                applyOnePassSmartSaturation(m, satColor, smartSaturation)
             }
 
             // Normalize to luminance 1 so only the hue/saturation remains.
@@ -235,13 +229,13 @@ class MangaColorizer(
             Core.merge(listOf(satY, satY, satY), satY3)
             m.free(satY)
 
-            val hue = rgb // Reuse `rgb` Mat for normalized hue.
+            val hue = rgb
             Core.divide(satColor, satY3, hue)
             m.free(satColor)
             m.free(satY3)
 
             // 2. Model lighting (upscaled from model inference resolution).
-            val light = fullY // Reuse `fullY` Mat for model lighting.
+            val light = fullY
             Core.max(light, LIGHT_FLOOR_SCALAR_1, light)
 
             // 3. Detail ratio from original luminance vs local blur.
@@ -266,27 +260,20 @@ class MangaColorizer(
             Core.min(guideY, ONE_SCALAR_1, darkMask)
             Core.max(darkMask, ZERO_SCALAR_1, darkMask)
 
-            // lightWithDetail = light * detailShaped (reusing `light` buffer)
             Core.multiply(light, detailShaped, light)
-
-            // sharpGuideWithDetail = guideY * detailShaped (reusing `detailShaped` buffer)
             Core.multiply(guideY, detailShaped, detailShaped)
             m.free(guideY)
 
-            // invMask = 1.0 - darkMask (reusing `colorY3` buffer)
             val invMask = colorY3
             Core.multiply(darkMask, NEG_ONE_SCALAR_1, invMask)
             Core.add(invMask, ONE_SCALAR_1, invMask)
 
-            // partLight = light * darkMask (reusing `light` buffer)
             Core.multiply(light, darkMask, light)
             m.free(darkMask)
 
-            // partSharp = sharpGuideWithDetail * invMask (reusing `detailShaped` buffer)
             Core.multiply(detailShaped, invMask, detailShaped)
             m.free(invMask)
 
-            // finalY = partLight + partSharp (reusing `light` buffer)
             val finalY = light
             Core.add(light, detailShaped, finalY)
             m.free(detailShaped)
@@ -321,54 +308,102 @@ class MangaColorizer(
         }
     }
 
-    private fun applyBoundedSmartSaturation(
-        srcRgb: Mat,
+    /**
+     * Estimates a page-level clipping guard from a tiny downsampled probe (<= 160px),
+     * then applies bounded smart saturation in a single streamed row-band pass.
+     */
+    private fun applyOnePassSmartSaturation(
+        m: Mats,
+        rgbMat: Mat,
         requestedSaturation: Float,
-        dstRgb: Mat,
     ) {
-        val rows = srcRgb.rows()
-        val cols = srcRgb.cols()
-        val buf = FloatArray(rows * cols * 3)
-        srcRgb.get(0, 0, buf)
+        val rows = rgbMat.rows()
+        val cols = rgbMat.cols()
+        if (rows <= 0 || cols <= 0) return
 
         val sat = requestedSaturation.coerceIn(0f, 2f)
         val baseFactor = if (sat <= 1f) sat else 1f + (sat - 1f) * 0.45f
 
+        val pageGuard = estimateGuardFromProbe(m, rgbMat, baseFactor)
+        val effectiveBase = (baseFactor * pageGuard).coerceIn(0f, 1.25f)
+
+        val bandRows = 64
+        val bandBuf = FloatArray(cols * bandRows * 3)
+
+        var y = 0
+        while (y < rows) {
+            val h = minOf(bandRows, rows - y)
+            val sub = rgbMat.rowRange(y, y + h)
+            sub.get(0, 0, bandBuf)
+
+            val count = cols * h * 3
+            var i = 0
+            while (i < count) {
+                val r = bandBuf[i]
+                val g = bandBuf[i + 1]
+                val b = bandBuf[i + 2]
+
+                val yLuma = 0.299f * r + 0.587f * g + 0.114f * b
+                val chroma = maxOf(r, g, b) - minOf(r, g, b)
+
+                val lumaT = ((yLuma - HIGH_LUMA_START) / (HIGH_LUMA_END - HIGH_LUMA_START)).coerceIn(0f, 1f)
+                val lumaGuard = 1f - 0.70f * (lumaT * lumaT * (3f - 2f * lumaT))
+                val chromaGuard = (1f - 0.45f * chroma.coerceIn(0f, 1f)).coerceIn(0.45f, 1f)
+                val shadowGuard = 0.80f + 0.20f * (yLuma / 0.20f).coerceIn(0f, 1f)
+
+                val pixelSat = (effectiveBase * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, 1.25f)
+
+                bandBuf[i] = (yLuma + (r - yLuma) * pixelSat).coerceIn(0f, 1f)
+                bandBuf[i + 1] = (yLuma + (g - yLuma) * pixelSat).coerceIn(0f, 1f)
+                bandBuf[i + 2] = (yLuma + (b - yLuma) * pixelSat).coerceIn(0f, 1f)
+                i += 3
+            }
+
+            sub.put(0, 0, bandBuf.copyOfRange(0, count))
+            y += h
+        }
+    }
+
+    private fun estimateGuardFromProbe(
+        m: Mats,
+        rgbMat: Mat,
+        baseFactor: Float,
+    ): Float {
+        val srcW = rgbMat.cols()
+        val srcH = rgbMat.rows()
+        val maxSide = maxOf(srcW, srcH)
+        if (maxSide <= PROBE_MAX_SIDE) return 1f
+
+        val scale = PROBE_MAX_SIDE.toDouble() / maxSide.toDouble()
+        val pw = maxOf(1, (srcW * scale).roundToInt())
+        val ph = maxOf(1, (srcH * scale).roundToInt())
+
+        val probe = m.mat()
+        Imgproc.resize(rgbMat, probe, Size(pw.toDouble(), ph.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+
+        val buf = FloatArray(pw * ph * 3)
+        probe.get(0, 0, buf)
+        m.free(probe)
+
         var coloredCount = 0
         var nearClipCount = 0
-        var sumR = 0.0
-        var sumB = 0.0
-
         var i = 0
         while (i < buf.size) {
             val r = buf[i]
             val g = buf[i + 1]
             val b = buf[i + 2]
+            val yLuma = 0.299f * r + 0.587f * g + 0.114f * b
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
 
-            val y = 0.299f * r + 0.587f * g + 0.114f * b
-            val maxC = maxOf(r, g, b)
-            val minC = minOf(r, g, b)
-            val chroma = maxC - minC
-
-            val lumaT = ((y - HIGH_LUMA_START) / (HIGH_LUMA_END - HIGH_LUMA_START)).coerceIn(0f, 1f)
-            val lumaSmooth = lumaT * lumaT * (3f - 2f * lumaT)
-            val lumaGuard = 1f - 0.70f * lumaSmooth
-
+            val lumaT = ((yLuma - HIGH_LUMA_START) / (HIGH_LUMA_END - HIGH_LUMA_START)).coerceIn(0f, 1f)
+            val lumaGuard = 1f - 0.70f * (lumaT * lumaT * (3f - 2f * lumaT))
             val chromaGuard = (1f - 0.45f * chroma.coerceIn(0f, 1f)).coerceIn(0.45f, 1f)
-            val shadowGuard = (0.80f + 0.20f * (y / 0.20f).coerceIn(0f, 1f))
-
+            val shadowGuard = 0.80f + 0.20f * (yLuma / 0.20f).coerceIn(0f, 1f)
             val pixelSat = (baseFactor * lumaGuard * chromaGuard * shadowGuard).coerceIn(0f, 1.25f)
 
-            val nr = (y + (r - y) * pixelSat).coerceIn(0f, 1f)
-            val ng = (y + (g - y) * pixelSat).coerceIn(0f, 1f)
-            val nb = (y + (b - y) * pixelSat).coerceIn(0f, 1f)
-
-            buf[i] = nr
-            buf[i + 1] = ng
-            buf[i + 2] = nb
-
-            sumR += nr
-            sumB += nb
+            val nr = (yLuma + (r - yLuma) * pixelSat).coerceIn(0f, 1f)
+            val ng = (yLuma + (g - yLuma) * pixelSat).coerceIn(0f, 1f)
+            val nb = (yLuma + (b - yLuma) * pixelSat).coerceIn(0f, 1f)
 
             val isNearWhite = nr >= 0.96f && ng >= 0.96f && nb >= 0.96f
             val isNearBlack = nr <= 0.10f && ng <= 0.10f && nb <= 0.10f
@@ -381,38 +416,13 @@ class MangaColorizer(
             i += 3
         }
 
-        if (coloredCount > 0) {
-            val clipRatio = nearClipCount.toFloat() / coloredCount.toFloat()
-            if (clipRatio > TARGET_MAX_255_RATIO) {
-                val scaleDown = (TARGET_MAX_255_RATIO / clipRatio).coerceIn(0.55f, 1f)
-                var j = 0
-                while (j < buf.size) {
-                    val r = buf[j]
-                    val g = buf[j + 1]
-                    val b = buf[j + 2]
-                    val y = 0.299f * r + 0.587f * g + 0.114f * b
-                    buf[j] = (y + (r - y) * scaleDown).coerceIn(0f, 1f)
-                    buf[j + 1] = (y + (g - y) * scaleDown).coerceIn(0f, 1f)
-                    buf[j + 2] = (y + (b - y) * scaleDown).coerceIn(0f, 1f)
-                    j += 3
-                }
-            }
+        if (coloredCount == 0) return 1f
+        val clipRatio = nearClipCount.toFloat() / coloredCount.toFloat()
+        return if (clipRatio > TARGET_MAX_255_RATIO) {
+            (TARGET_MAX_255_RATIO / clipRatio).coerceIn(0.55f, 1f)
+        } else {
+            1f
         }
-
-        val totalPixels = (buf.size / 3).coerceAtLeast(1)
-        val avgR = (sumR / totalPixels).toFloat()
-        val avgB = (sumB / totalPixels).toFloat()
-        val deltaBR = avgB - avgR
-        if (deltaBR < 0.05f) {
-            val coolLift = (0.05f - deltaBR).coerceAtMost(0.06f)
-            var k = 0
-            while (k < buf.size) {
-                buf[k + 2] = (buf[k + 2] + coolLift * 0.35f).coerceIn(0f, 1f)
-                k += 3
-            }
-        }
-
-        dstRgb.put(0, 0, buf)
     }
 
     override fun close() {
@@ -508,12 +518,8 @@ class MangaColorizer(
         private const val TARGET_MAX_255_RATIO = 0.03f
         private const val HIGH_LUMA_START = 0.65f
         private const val HIGH_LUMA_END = 0.96f
+        private const val PROBE_MAX_SIDE = 160
 
-        /**
-         * Computes aspect-ratio-preserving dimensions within [MIN_SIDE..MAX_SIDE],
-         * snapped to multiples of [STRIDE] (64) to match U-Net downsampling strides.
-         * Falls back to 512x512 if the ONNX graph has static spatial dimensions.
-         */
         fun computeInferenceSize(srcWidth: Int, srcHeight: Int, dynamic: Boolean = true): Pair<Int, Int> {
             if (!dynamic || srcWidth <= 0 || srcHeight <= 0) {
                 return MIN_SIDE to MIN_SIDE
