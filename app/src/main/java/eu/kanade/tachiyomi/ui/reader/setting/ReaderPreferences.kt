@@ -178,6 +178,18 @@ class ReaderPreferences(
     // How strongly the light filter (overlay) over colorized pages is mixed in: 0 (no filter) to 255
     val colorizeOverlayAlpha: Preference<Int> = preferenceStore.getInt("pref_colorize_overlay_alpha", 141)
 
+    // The smart saturation (percent): how much of the boost is used, and how it holds back in bright areas, in strong
+    // colors and in the dark, and when too many pixels reach the maximum
+    val colorizeSmartBoost: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_boost", 45)
+    val colorizeSmartHighlightStrength: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_highlight_strength", 70)
+    val colorizeSmartHighlightStart: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_highlight_start", 65)
+    val colorizeSmartHighlightEnd: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_highlight_end", 96)
+    val colorizeSmartColorfulGuard: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_colorful_guard", 45)
+    val colorizeSmartShadowGuard: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_shadow_guard", 20)
+    val colorizeSmartMaxFactor: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_max_factor", 115)
+    val colorizeSmartClipTarget: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_clip_target", 3)
+    val colorizeSmartGuardFloor: Preference<Int> = preferenceStore.getInt("pref_colorize_smart_guard_floor", 55)
+
     val colorizeAcceleration: Preference<String> = preferenceStore.getString("pref_colorize_accel", "CPU")
 
     val upscaleAcceleration: Preference<String> = preferenceStore.getString("pref_upscale_accel", "CPU")
