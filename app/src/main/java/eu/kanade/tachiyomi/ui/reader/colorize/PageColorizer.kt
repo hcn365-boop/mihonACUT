@@ -374,10 +374,6 @@ object PageColorizer {
                 }
             }
 
-            // Stage cache: the page as it is before any text is drawn (shrunk, enlarged, final pass, colorized,
-            // saturated). The name already holds every setting that changes those pixels. It is checked BEFORE the
-            // heavy steps, so a page the prefetcher finished (or the reader showed before) is never enlarged twice,
-            // and enlarging or shrinking alone is cached too.
             val imageStageChanged = doColor || doUpscale || doShrink || wantFinal
             val stageFile = cacheFile(context, baseName)
             val stageBytes: ByteArray? = if (imageStageChanged) {
@@ -395,15 +391,12 @@ object PageColorizer {
                 null
             }
 
-            // The page on screen needs the models now: stop a background job that works on another page.
             if (display && imageStageChanged && stageBitmap == null &&
                 prefetchInFlight.isNotEmpty() && !prefetchInFlight.containsKey(flightId)
             ) {
                 AiPrefetcher.cancelRunning()
             }
 
-            // Reading the text does not need the enlarged image, so it starts now and runs together with the
-            // image steps (the translation request then waits less after them).
             val ocrOnOriginal = translationConfig != null && translationConfig.ocrOnOriginal &&
                 shortSide >= EARLY_OCR_MIN_SHORT_SIDE
             var translationDeferred: Deferred<PageTranslation?>? = null
@@ -449,7 +442,6 @@ object PageColorizer {
                     return decoded
                 }
 
-                // Small pages: the text is read from the image the image steps made.
                 if (translationConfig != null && effective != null && !ocrOnOriginal) {
                     val createOcrBitmap: () -> Bitmap? = {
                         val existing = currentBitmap
@@ -487,12 +479,10 @@ object PageColorizer {
                     }
                 }
 
-                // Enlarged / shrunk but not colorized: keep that image, or the work is lost (colorizing saves its own).
                 if (stageBitmap == null && imageStageChanged && coloredBytes == null &&
                     upscaledBitmap != null && !upscaledBitmap.isRecycled
                 ) {
                     if (display && translationConfig == null) {
-                        // The bitmap goes to the viewer: encode and save it in the background.
                         ioScope.launch {
                             runCatching {
                                 if (!upscaledBitmap.isRecycled) {
@@ -502,7 +492,6 @@ object PageColorizer {
                             }
                         }
                     } else {
-                        // Waiting for the translation hides this time; the bytes are reused as the result.
                         val encoded = logStep("3m.encodeStage(hash=$imageHash)") {
                             encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stage")
                         }
@@ -609,10 +598,6 @@ object PageColorizer {
         return runCatching { file.readBytes() }.getOrNull()
     }
 
-    /**
-     * Reads the text of a page and gives it to the translation service for the page on screen.
-     * [create] makes the bitmap that is read; it belongs to this function, which recycles it.
-     */
     private suspend fun translateOwned(
         context: Context,
         config: TranslationConfig,
@@ -636,7 +621,6 @@ object PageColorizer {
         }
     }
 
-    /** Same for a page that is not on screen yet: the text is read and queued for translation. */
     private suspend fun enqueueOwned(
         context: Context,
         config: TranslationConfig,
@@ -664,7 +648,6 @@ object PageColorizer {
         pixels: Long,
         wantFinal: Boolean,
     ): Bitmap? {
-        // The tile loops of the models are plain code: this lets them stop when the page is no longer wanted.
         val cancelContext = currentCoroutineContext()
         val cancelCheck: () -> Unit = { cancelContext.ensureActive() }
         val original = logStep("1a.decodeOriginal(hash=$imageHash)") { decode(bytes) } ?: return null
@@ -744,10 +727,6 @@ object PageColorizer {
 
     private class ColorizeResult(val bitmap: Bitmap, val encodedBytes: ByteArray)
 
-    /**
-     * Step 3: When colorizing, sharpen/strengthen lines on the source bitmap before downscaling
-     * and sending to predict/render, scaled by the slider magnitude (0..180).
-     */
     private suspend fun colorizeOnlyBitmap(
         context: Context,
         sourceBitmap: Bitmap,
@@ -804,17 +783,9 @@ object PageColorizer {
                                 }
                             }
                         }
-                        var page = logStep("3h.engine.render(hash=$imageHash)") {
-                            engine.render(preEditedBitmap, chroma, intensity)
-                        }
-
-                        val saturation = AiConfig.saturation
-                        if (saturation != 1f) {
-                            val saturated = logStep("3i.applySaturation(hash=$imageHash, sat=$saturation)") {
-                                applySaturation(page, saturation)
-                            }
-                            if (saturated !== page && !page.isRecycled) page.recycle()
-                            page = saturated
+                        val smartSat = AiConfig.saturation.coerceIn(0f, 2f)
+                        var page = logStep("3h.engine.render(hash=$imageHash, smartSat=$smartSat)") {
+                            engine.render(preEditedBitmap, chroma, intensity, smartSaturation = smartSat)
                         }
 
                         val overlayAlpha = AiConfig.colorizeOverlayAlpha
@@ -853,10 +824,6 @@ object PageColorizer {
         return ColorizeResult(processed, encoded)
     }
 
-    /**
-     * Unsharp-style line/detail enhancement on the source bitmap before downscaling and colorization.
-     * [scaleMagnitude] is in [0..180].
-     */
     private fun applyPreColorizeSharpenFilter(bitmap: Bitmap, scaleMagnitude: Float): Bitmap {
         val strength = (scaleMagnitude / 180f).coerceIn(0f, 1f)
         if (strength <= 0f) return bitmap
@@ -940,6 +907,7 @@ object PageColorizer {
         return restored
     }
 
+    @Suppress("unused")
     private fun applySaturation(bitmap: Bitmap, saturation: Float): Bitmap {
         val output = Bitmap.createBitmap(bitmap.width, bitmap.height, bitmap.config ?: Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
@@ -1212,7 +1180,7 @@ object PageColorizer {
         val overlayStamp = if (intensity < 0f) "" else "_ov${AiConfig.colorizeOverlayAlpha}"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}"
+        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}_ss1"
     }
 
     private fun cacheFile(context: Context, name: String): File = File(File(context.cacheDir, PAGE_CACHE_DIR), name)
@@ -1237,7 +1205,7 @@ object PageColorizer {
         val suffix = if (sharpenScale == 0f) "" else "_sh${sharpenScale.roundToInt()}"
         return File(
             File(context.cacheDir, CHROMA_CACHE_DIR),
-            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + suffix + "_v2",
+            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + suffix + "_v3",
         )
     }
 
