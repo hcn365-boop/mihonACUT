@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.CheckboxItem
+import tachiyomi.presentation.core.components.HeadingItem
 import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -93,6 +94,7 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val enabled by prefs.colorizeEnabled.collectAsState()
+    val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
     var status by remember { mutableStateOf("") }
     var colorizerInstalled by remember { mutableStateOf(ColorizerModelInstaller.isInstalled(context)) }
 
@@ -136,7 +138,6 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         )
     }
     if (enabled) {
-        val saturationOn by prefs.colorizeSaturationEnabled.collectAsState()
         SettingsCard {
             PrefSlider(stringResource(MR.strings.ai_colorize_intensity), prefs.colorizeIntensity, 0..120) { "$it%" }
             ScaledPrefSlider(
@@ -167,23 +168,72 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
         }
     }
 
-    AdvancedSettings(changed = listOf(prefs.colorizeMaxMegapixels, prefs.colorizePreloadCount)) {
-        UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
-        PrefSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) { "$it MP" }
-        PrefSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10)
+    AdvancedSettings(changed = colorizeAdvancedPrefs(prefs)) {
+        SettingsCard {
+            UrlField(stringResource(MR.strings.ai_colorizer_model_url), prefs.colorizeModelUrl)
+            PrefSlider(stringResource(MR.strings.ai_colorize_max_mp), prefs.colorizeMaxMegapixels, 1..40) {
+                "$it MP"
+            }
+            PrefSlider(stringResource(MR.strings.ai_colorize_preload), prefs.colorizePreloadCount, 0..10)
+        }
+        if (saturationOn) {
+            SettingsCard { SmartSaturationSettings(prefs) }
+        }
     }
     ResetToDefaultsButton(colorizeTuningPrefs(prefs))
 }
 
+/**
+ * How the saturation boost holds back where a stronger color would look wrong: bright areas, colors that are already
+ * strong and the dark. The page guard lowers the boost when too many pixels would reach the maximum.
+ */
+@Composable
+private fun SmartSaturationSettings(prefs: AiPrefs) {
+    HeadingItem(MR.strings.ai_section_smart_saturation)
+    SettingsNote(stringResource(MR.strings.ai_smart_saturation_note))
+    PrefSlider(stringResource(MR.strings.ai_smart_boost), prefs.colorizeSmartBoost, 0..100) { "$it%" }
+    PrefSlider(stringResource(MR.strings.ai_smart_max_factor), prefs.colorizeSmartMaxFactor, 100..200) { "$it%" }
+    PrefSlider(
+        stringResource(MR.strings.ai_smart_highlight_strength),
+        prefs.colorizeSmartHighlightStrength,
+        0..100,
+    ) { "$it%" }
+    PrefSlider(stringResource(MR.strings.ai_smart_highlight_start), prefs.colorizeSmartHighlightStart, 30..95) {
+        "$it%"
+    }
+    PrefSlider(stringResource(MR.strings.ai_smart_highlight_end), prefs.colorizeSmartHighlightEnd, 50..100) {
+        "$it%"
+    }
+    PrefSlider(stringResource(MR.strings.ai_smart_colorful_guard), prefs.colorizeSmartColorfulGuard, 0..90) {
+        "$it%"
+    }
+    PrefSlider(stringResource(MR.strings.ai_smart_shadow_guard), prefs.colorizeSmartShadowGuard, 0..60) { "$it%" }
+    PrefSlider(stringResource(MR.strings.ai_smart_clip_target), prefs.colorizeSmartClipTarget, 1..20) { "$it%" }
+    PrefSlider(stringResource(MR.strings.ai_smart_guard_floor), prefs.colorizeSmartGuardFloor, 20..100) { "$it%" }
+}
+
+/** The settings of the colorize tab that are folded under "Advanced settings". */
+private fun colorizeAdvancedPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+    prefs.colorizeMaxMegapixels,
+    prefs.colorizePreloadCount,
+    prefs.colorizeSmartBoost,
+    prefs.colorizeSmartMaxFactor,
+    prefs.colorizeSmartHighlightStrength,
+    prefs.colorizeSmartHighlightStart,
+    prefs.colorizeSmartHighlightEnd,
+    prefs.colorizeSmartColorfulGuard,
+    prefs.colorizeSmartShadowGuard,
+    prefs.colorizeSmartClipTarget,
+    prefs.colorizeSmartGuardFloor,
+)
+
 /** The sliders of the colorize tab, for the reset button. Not the switches, the model or its link. */
-internal fun colorizeTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+internal fun colorizeTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf<Preference<*>>(
     prefs.colorizeIntensity,
     prefs.colorizeHueShift,
     prefs.colorizeSaturation,
     prefs.colorizeOverlayAlpha,
-    prefs.colorizeMaxMegapixels,
-    prefs.colorizePreloadCount,
-)
+) + colorizeAdvancedPrefs(prefs)
 
 @Composable
 internal fun UpscaleSettings(prefs: AiPrefs) {
