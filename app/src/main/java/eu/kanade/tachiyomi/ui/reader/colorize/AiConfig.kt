@@ -159,6 +159,8 @@ class AiSnapshot(
     val saturation: Float = 1.5f,
     /** How strongly the light filter over colorized pages is mixed in, 0 (no filter) to 255. */
     val colorizeOverlayAlpha: Int = 141,
+    /** How the saturation boost holds back in bright areas, strong colors and the dark. */
+    val smartSaturationParams: SmartSaturationParams = SmartSaturationParams(),
     /** The manga this snapshot is for, when it is not the one in [MangaTranslationContext] (post-download jobs). */
     val mangaTitle: String? = null,
     val mangaSourceLang: String? = null,
@@ -233,6 +235,7 @@ object AiConfig {
     val translateCollisionPadding: Float get() = s.translateCollisionPadding
     val saturation: Float get() = s.saturation
     val colorizeOverlayAlpha: Int get() = s.colorizeOverlayAlpha
+    val smartSaturationParams: SmartSaturationParams get() = s.smartSaturationParams
 
     /** Short side (pixels) big pages are shrunk to before upscaling, or 0 when this is off. */
     val normalizeSide: Int
@@ -403,6 +406,17 @@ object AiConfig {
             translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
             saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
             colorizeOverlayAlpha = p.colorizeOverlayAlpha.get().coerceIn(0, 255),
+            smartSaturationParams = SmartSaturationParams(
+                boost = p.colorizeSmartBoost.get().coerceIn(0, 100) / 100f,
+                highlightStrength = p.colorizeSmartHighlightStrength.get().coerceIn(0, 100) / 100f,
+                highlightStart = p.colorizeSmartHighlightStart.get().coerceIn(30, 95) / 100f,
+                highlightEnd = p.colorizeSmartHighlightEnd.get().coerceIn(50, 100) / 100f,
+                colorfulGuard = p.colorizeSmartColorfulGuard.get().coerceIn(0, 90) / 100f,
+                shadowGuard = p.colorizeSmartShadowGuard.get().coerceIn(0, 60) / 100f,
+                maxFactor = p.colorizeSmartMaxFactor.get().coerceIn(100, 200) / 100f,
+                clipTarget = p.colorizeSmartClipTarget.get().coerceIn(1, 20) / 100f,
+                guardFloor = p.colorizeSmartGuardFloor.get().coerceIn(20, 100) / 100f,
+            ),
             mangaTitle = mangaTitle,
             mangaSourceLang = sourceLang,
             forceTranslate = forceTranslate,
