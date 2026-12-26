@@ -12,8 +12,9 @@ import android.text.TextPaint
 import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
+import eu.kanade.translation.recognizer.OcrScript
+import eu.kanade.translation.recognizer.TextRecognizerLanguage
 import eu.kanade.translation.translator.TextTranslatorLanguage
-import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -94,9 +95,6 @@ object PageTranslationRenderer {
      */
     private const val REFLOW_VERTICAL_TEXT = true
     private const val REFLOW_ASPECT = 0.6f
-
-    /** An angle counts as vertical when it is within this many degrees of 90 (or -90). */
-    private const val VERTICAL_ANGLE_TOLERANCE = 30f
 
     /** The white behind a line of the translation: this part of the text size on its left and right (at least 2 px). */
     private const val LINE_BG_PAD_X_FRACTION = 0.12f
@@ -444,20 +442,19 @@ object PageTranslationRenderer {
         return grown
     }
 
-    /** The original language is one whose text can be written vertically. */
-    private fun isVerticalSourceLanguage(language: TextTranslatorLanguage?): Boolean = when (language) {
-        TextTranslatorLanguage.JAPANESE,
-        TextTranslatorLanguage.KOREAN,
-        TextTranslatorLanguage.CHINESESIM,
-        TextTranslatorLanguage.CHINESETRAD,
+    /** The original language is Japanese, Chinese, or Korean (whose text can be written vertically). */
+    private fun isVerticalSourceLanguage(language: TextRecognizerLanguage?): Boolean = when (language?.script) {
+        OcrScript.JAPANESE,
+        OcrScript.CHINESE,
+        OcrScript.KOREAN,
         -> true
         else -> false
     }
 
-    /** The angle of the block is vertical (near 90 or -90 degrees), not horizontal. */
+    /** Checks whether the block angle is vertical (around 90 degrees). */
     private fun isVerticalAngle(angle: Float): Boolean {
         val normalized = ((angle % 180f) + 180f) % 180f
-        return abs(normalized - 90f) <= VERTICAL_ANGLE_TOLERANCE
+        return normalized in 70f..110f
     }
 
     /**
@@ -470,7 +467,7 @@ object PageTranslationRenderer {
         floor(width * FIT_SAFETY * MEASURE_SIZE / longest)
 
     private fun canGrow(block: TranslationBlock): Boolean =
-        abs(block.angle) <= GROW_MAX_ANGLE || abs(block.angle) > 85f
+        kotlin.math.abs(block.angle) <= GROW_MAX_ANGLE || kotlin.math.abs(block.angle) > 85f
 
     private fun roomAround(rects: List<RectF>, index: Int, canvasWidth: Float): Pair<Float, Float> {
         val box = rects[index]
