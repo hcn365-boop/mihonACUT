@@ -777,8 +777,15 @@ object PageColorizer {
                             }
                         }
                         val smartSat = AiConfig.saturation.coerceIn(0f, 2f)
+                        val smartParams = AiConfig.smartSaturationParams
                         var page = logStep("3h.engine.render(hash=$imageHash, smartSat=$smartSat)") {
-                            engine.render(preEditedBitmap, chroma, intensity, smartSaturation = smartSat)
+                            engine.render(
+                                preEditedBitmap,
+                                chroma,
+                                intensity,
+                                smartSaturation = smartSat,
+                                smartParams = smartParams,
+                            )
                         }
 
                         val overlayAlpha = AiConfig.colorizeOverlayAlpha
@@ -1173,7 +1180,13 @@ object PageColorizer {
         val overlayStamp = if (intensity < 0f) "" else "_ov${AiConfig.colorizeOverlayAlpha}"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}_ss1"
+        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}_ss1${smartStamp()}"
+    }
+
+    /** The settings of the smart saturation, in the name of a saved page. Empty with the default values. */
+    private fun smartStamp(): String {
+        val params = AiConfig.smartSaturationParams
+        return if (params == SmartSaturationParams()) "" else "_sp${params.signature}"
     }
 
     private fun cacheFile(context: Context, name: String): File = File(File(context.cacheDir, PAGE_CACHE_DIR), name)
