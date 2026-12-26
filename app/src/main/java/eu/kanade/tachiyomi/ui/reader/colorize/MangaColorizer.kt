@@ -21,12 +21,25 @@ import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import tachiyomi.core.common.util.system.logcat
 
+/**
+ * Runs the Manga Light V6 generator (v6_generator.onnx) on a page.
+ *
+ * Dynamically scales input dimensions to preserve aspect ratio within [MIN_SIDE..MAX_SIDE]
+ * (aligned to multiples of [STRIDE]) when the ONNX model supports dynamic spatial shapes,
+ * falling back to 512x512 if the model requires fixed spatial dimensions.
+ *
+ * Not thread safe: call it from one coroutine at a time.
+ */
 class MangaColorizer(
     modelFile: File,
     acceleration: Acceleration = Acceleration.CPU,
     threads: Int = 0,
     private val guide: SamFeatures? = null,
 ) : Closeable {
+    /**
+     * Predicted RGB at inference resolution ([width] x [height]),
+     * interleaved (R,G,B per pixel), values in [0, 1].
+     */
     class Chroma(
         val width: Int,
         val height: Int,
@@ -41,6 +54,7 @@ class MangaColorizer(
     private val zeroSam1: FloatArray? = if (guide?.level1 == null) FloatArray(256 * 32 * 32) else null
     private val zeroWd14 = FloatArray(1024)
 
+    // Reusable 1x3 Rec.601 luminance kernel.
     private val lumaWeights = floatArrayOf(0.299f, 0.587f, 0.114f)
 
     init {
@@ -54,6 +68,7 @@ class MangaColorizer(
         }
         val imageInfo = session.inputInfo[INPUT_IMAGE]?.info as? TensorInfo
         val shape = imageInfo?.shape
+        // Check if H and W dimensions in [N, C, H, W] are dynamic (<= 0)
         supportsDynamicSize = shape != null && shape.size == 4 && shape[2] <= 0L && shape[3] <= 0L
         logcat(LogPriority.DEBUG) {
             "[Perf] MangaColorizer initialized: inputShape=${shape?.joinToString()}, dynamicSize=$supportsDynamicSize"
@@ -99,6 +114,7 @@ class MangaColorizer(
             PageResizer.resizeMatLanczos2(gray, small, inferW, inferH)
             m.free(gray)
 
+            // Model input range is [-1, 1].
             small.convertTo(small, CvType.CV_32F, 1.0 / 127.5, -1.0)
             val modelInputBuffer = FloatArray(plane)
             small.get(0, 0, modelInputBuffer)
@@ -120,6 +136,7 @@ class MangaColorizer(
             Core.merge(planes, merged)
             planes.forEach { m.free(it) }
 
+            // Model output range is [-1, 1]; bring it to [0, 1] and clamp.
             merged.convertTo(merged, CvType.CV_32FC3, 0.5, 0.5)
             Core.max(merged, ZERO_SCALAR_3, merged)
             Core.min(merged, ONE_SCALAR_3, merged)
@@ -129,6 +146,10 @@ class MangaColorizer(
             Chroma(inferW, inferH, chromaOutBuffer)
         }
 
+    /**
+     * Builds the colored page while reducing low-resolution upscaled lighting blur on text and sharp lines.
+     * Alpha is preserved.
+     */
     fun render(
         input: Bitmap,
         chroma: Chroma,
@@ -170,6 +191,12 @@ class MangaColorizer(
 
             val modelRgb = m.mat(chroma.height, chroma.width, CvType.CV_32FC3)
             modelRgb.put(0, 0, chroma.rgb)
+
+            // Apply smart saturation at the small model resolution (shortSide ~ 512) before upscaling.
+            if (smartSaturation != 1f) {
+                applyOnePassSmartSaturation(m, modelRgb, smartSaturation)
+            }
+
             val modelY = m.mat()
             luma(m, modelRgb, modelY)
 
@@ -194,10 +221,7 @@ class MangaColorizer(
             Core.max(satColor, ZERO_SCALAR_3, satColor)
             Core.min(satColor, ONE_SCALAR_3, satColor)
 
-            if (smartSaturation != 1f) {
-                applyOnePassSmartSaturation(m, satColor, smartSaturation)
-            }
-
+            // Normalize to luminance 1 so only the hue/saturation remains.
             val satY = m.mat()
             luma(m, satColor, satY)
             Core.max(satY, Y_EPS_SCALAR_1, satY)
@@ -281,6 +305,10 @@ class MangaColorizer(
         }
     }
 
+    /**
+     * Estimates a clipping guard from a small probe (skipped automatically when [rgbMat] is already <= [PROBE_MAX_SIDE]),
+     * then applies bounded smart saturation in a streamed row-band pass.
+     */
     private fun applyOnePassSmartSaturation(
         m: Mats,
         rgbMat: Mat,
@@ -313,9 +341,7 @@ class MangaColorizer(
                 val b = bandBuf[i + 2]
 
                 val yLuma = 0.299f * r + 0.587f * g + 0.114f * b
-                val maxC = maxOf(r, maxOf(g, b))
-                val minC = minOf(r, minOf(g, b))
-                val chroma = (maxC - minC).coerceIn(0f, 1f)
+                val chroma = (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))).coerceIn(0f, 1f)
 
                 val lumaT = ((yLuma - HIGH_LUMA_START) * invLumaSpan).coerceIn(0f, 1f)
                 val lumaGuard = 1f - 0.70f * (lumaT * lumaT * (3f - 2f * lumaT))
@@ -367,7 +393,7 @@ class MangaColorizer(
         var coloredCount = 0
         var nearClipCount = 0
         var i = 0
-        val step = 6 // Sample every 2nd pixel for lower CPU overhead.
+        val step = 6
         while (i + 2 < buf.size) {
             val r = buf[i]
             val g = buf[i + 1]
@@ -545,6 +571,7 @@ class MangaColorizer(
         val ZERO_SCALAR_3 = Scalar(0.0, 0.0, 0.0)
         val ONE_SCALAR_3 = Scalar(1.0, 1.0, 1.0)
 
+        /** Below 1.0 softens the original page's detail so it cannot overpower the printed color. */
         const val DETAIL_STRENGTH = 0.99
     }
 }
