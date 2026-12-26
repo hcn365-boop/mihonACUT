@@ -1114,6 +1114,17 @@
     <string name="ai_colorize_saturation_enabled">Boost color saturation of processed pages</string>
     <string name="ai_colorize_saturation">Saturation</string>
     <string name="ai_colorize_overlay_alpha">Light filter over colorized pages (0% = no filter)</string>
+    <string name="ai_section_smart_saturation">Smart saturation</string>
+    <string name="ai_smart_saturation_note">Used by the saturation boost. It raises color where that looks right and holds it back in bright areas, in colors that are already strong and in the dark, and it lowers the boost of a page when too many pixels would reach the maximum.</string>
+    <string name="ai_smart_boost">How much of the boost above 100% is used</string>
+    <string name="ai_smart_max_factor">Most any single color may be boosted</string>
+    <string name="ai_smart_highlight_strength">Holding back in bright areas</string>
+    <string name="ai_smart_highlight_start">Brightness where holding back starts</string>
+    <string name="ai_smart_highlight_end">Brightness where holding back is full</string>
+    <string name="ai_smart_colorful_guard">Holding back in colors that are already strong</string>
+    <string name="ai_smart_shadow_guard">Holding back in dark areas</string>
+    <string name="ai_smart_clip_target">Most pixels allowed to reach the maximum before the page boost is lowered</string>
+    <string name="ai_smart_guard_floor">Lowest value the page boost may be lowered to</string>
     <string name="ai_tab_colorize">Colorize</string>
     <string name="ai_tab_upscale">Upscale</string>
     <string name="ai_tab_translate">Translate</string>
