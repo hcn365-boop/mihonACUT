@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -13,7 +15,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Tab
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,13 +63,31 @@ fun TabbedDialog(
                     selectedTabIndex = pagerState.currentPage,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     edgePadding = 8.dp,
+                    // Material gives every tab at least 90dp, which leaves a wide empty space around short titles
+                    minTabWidth = 0.dp,
                 ) {
                     tabTitles.fastForEachIndexed { index, tab ->
                         Tab(
                             selected = pagerState.currentPage == index,
                             onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
-                            text = { TabText(text = tab) },
+                            modifier = Modifier.height(48.dp),
                             unselectedContentColor = MaterialTheme.colorScheme.onSurface,
+                            content = {
+                                // A thin bar after every tab but the last tells the titles apart without empty space.
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                        ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                                            TabText(text = tab)
+                                        }
+                                    }
+                                    if (index < tabTitles.lastIndex) {
+                                        VerticalDivider(
+                                            modifier = Modifier.height(20.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                        )
+                                    }
+                                }
+                            },
                         )
                     }
                 }
