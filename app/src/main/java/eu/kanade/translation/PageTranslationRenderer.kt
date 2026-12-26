@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.translation.model.PageTranslation
 import eu.kanade.translation.model.TranslationBlock
 import eu.kanade.translation.translator.TextTranslatorLanguage
@@ -53,7 +54,7 @@ class WordFitOptions(
 
     /** Changes whenever the way the text is placed changes (part of the key of saved pages). */
     val signature: String
-        get() = "wf2${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
+        get() = "wf3${if (enabled) 1 else 0}_${percent(this.minSizeFraction)}_${percent(this.maxExpandFactor)}" +
             "_${this.minTextPx}_${percent(this.bubbleTrimFraction)}"
 
     private fun percent(value: Float) = (value * 100).roundToInt()
@@ -82,6 +83,20 @@ object PageTranslationRenderer {
     /** A box turned by up to this many degrees still counts as straight. */
     private const val GROW_MAX_ANGLE = 5f
     private const val BUBBLE_COLOR = Color.WHITE
+
+    /**
+     * Text written vertically (Japanese, Chinese, Korean) is cut into tall narrow boxes, and its angle is vertical.
+     * A translation does not fit them: it ends up in a few narrow columns, or turned on its side. So when the
+     * original language is Japanese, Chinese or Korean and the angle of a block is vertical, the box is made wider
+     * (its width becomes [REFLOW_ASPECT] times its height, within the limits of the page, of the boxes next to it
+     * and of the largest widening of [WordFitOptions]) and the translation is drawn upright.
+     * The language of the translation does not matter. false: boxes stay as they are.
+     */
+    private const val REFLOW_VERTICAL_TEXT = true
+    private const val REFLOW_ASPECT = 0.6f
+
+    /** An angle counts as vertical when it is within this many degrees of 90 (or -90). */
+    private const val VERTICAL_ANGLE_TOLERANCE = 30f
 
     /** The white behind a line of the translation: this part of the text size on its left and right (at least 2 px). */
     private const val LINE_BG_PAD_X_FRACTION = 0.12f
@@ -212,7 +227,7 @@ object PageTranslationRenderer {
 
         val layout = fitText(block.translation, paint, width.toInt(), height.toInt(), minTextPx, placed.maxNoBreakSize)
         // المعيار الوحيد للزاوية هو زاوية ML Kit الأصلية المسجلة على الكتلة (أو الموروثة لها)
-        val angle = block.angle
+        val angle = if (placed.upright) uprightAngle(block.angle) else block.angle
 
         val halfLayoutW = layout.width / 2f
         val halfLayoutH = layout.height / 2f
@@ -313,6 +328,8 @@ object PageTranslationRenderer {
         val block: TranslationBlock,
         val paddingX: Float,
         val maxNoBreakSize: Int?,
+        /** The block came from text written vertically: the translation is drawn upright, not turned with it. */
+        val upright: Boolean = false,
     )
 
     private fun placeBlocks(
@@ -324,7 +341,11 @@ object PageTranslationRenderer {
         options: WordFitOptions,
     ): List<Placed> {
         val plain = blocks.map { Placed(it, TEXT_PADDING, null) }
-        if (!options.enabled || options.targetLanguage?.writtenWithoutSpaces == true) return plain
+        // A word cannot be cut in a language written without spaces, so the rule for words is not used there.
+        val wordFit = options.enabled && options.targetLanguage?.writtenWithoutSpaces != true
+        val reflow = REFLOW_VERTICAL_TEXT &&
+            isVerticalSourceLanguage(AiConfig.translation?.effectiveSettings()?.from)
+        if (!wordFit && !reflow) return plain
 
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             this.typeface = typeface
@@ -337,14 +358,32 @@ object PageTranslationRenderer {
         val result = ArrayList<Placed>(blocks.size)
 
         for ((index, source) in blocks.withIndex()) {
-            val longest = longestWordWidth(source.translation, paint)
+            var block = source
+            var upright = false
+            var boxWidth = source.width * scale
+
+            // Text that was vertical: a wider box, and the translation upright (the original text is still hidden
+            // by the boxes of its own lines, which this does not touch).
+            if (reflow && isVerticalAngle(source.angle)) {
+                upright = true
+                val wanted = source.height * scale * REFLOW_ASPECT
+                if (wanted > boxWidth) {
+                    val widest = min(boxWidth * options.maxExpandFactor, canvasWidth)
+                    val (roomLeft, roomRight) = roomAround(rects, index, canvasWidth)
+                    val grow = (wanted - boxWidth).coerceIn(0f, max(0f, min(widest - boxWidth, roomLeft + roomRight)))
+                    if (grow > 0f) {
+                        block = growSideways(block, rects, index, boxWidth, grow, roomLeft, roomRight, scale)
+                        boxWidth = block.width * scale
+                    }
+                }
+            }
+
+            val longest = if (wordFit) longestWordWidth(block.translation, paint) else 0f
             if (longest <= 0f) {
-                result.add(plain[index])
+                result.add(Placed(block, TEXT_PADDING, null, upright))
                 continue
             }
-            var block = source
             var paddingX = TEXT_PADDING
-            val boxWidth = source.width * scale
             var textWidth = boxWidth * (1f - 2f * paddingX)
             val minSize = max(
                 options.minTextPx.toFloat(),
@@ -355,38 +394,77 @@ object PageTranslationRenderer {
                 paddingX = 0f
                 textWidth = boxWidth
 
-                if (maxSizeFor(textWidth, longest) < minSize && canGrow(source)) {
+                if (maxSizeFor(textWidth, longest) < minSize && (upright || canGrow(block))) {
                     val needed = longest * minSize / MEASURE_SIZE / FIT_SAFETY
                     val widest = min(boxWidth * options.maxExpandFactor, canvasWidth)
                     val (roomLeft, roomRight) = roomAround(rects, index, canvasWidth)
                     val grow = (needed - boxWidth).coerceIn(0f, max(0f, min(widest - boxWidth, roomLeft + roomRight)))
                     if (grow > 0f) {
-                        var left = grow / 2f
-                        var right = grow / 2f
-                        if (left > roomLeft) {
-                            right += left - roomLeft
-                            left = roomLeft
-                        }
-                        if (right > roomRight) {
-                            left = min(roomLeft, left + right - roomRight)
-                            right = roomRight
-                        }
-                        val newLeft = rects[index].left - left
-                        val newWidth = boxWidth + left + right
-                        val grown = source.copy(x = newLeft / scale, width = newWidth / scale)
-                        BlockBoundsRegistry.transfer(source, grown)
-                        block = grown
-                        rects[index] = RectF(newLeft, rects[index].top, newLeft + newWidth, rects[index].bottom)
-                        textWidth = newWidth
+                        block = growSideways(block, rects, index, boxWidth, grow, roomLeft, roomRight, scale)
+                        textWidth = block.width * scale
                     }
                 }
             }
 
             val limit = maxSizeFor(textWidth, longest).toInt()
-            result.add(Placed(block, paddingX, if (limit >= options.minTextPx) limit else null))
+            result.add(Placed(block, paddingX, if (limit >= options.minTextPx) limit else null, upright))
         }
         return result
     }
+
+    /**
+     * Makes the box of [index] wider by [grow] pixels around its centre. The side with less free room gives what it
+     * cannot to the other one. The box that is made keeps the bounds of the original text of the block.
+     */
+    private fun growSideways(
+        block: TranslationBlock,
+        rects: MutableList<RectF>,
+        index: Int,
+        boxWidth: Float,
+        grow: Float,
+        roomLeft: Float,
+        roomRight: Float,
+        scale: Float,
+    ): TranslationBlock {
+        var left = grow / 2f
+        var right = grow / 2f
+        if (left > roomLeft) {
+            right += left - roomLeft
+            left = roomLeft
+        }
+        if (right > roomRight) {
+            left = min(roomLeft, left + right - roomRight)
+            right = roomRight
+        }
+        val newLeft = rects[index].left - left
+        val newWidth = boxWidth + left + right
+        val grown = block.copy(x = newLeft / scale, width = newWidth / scale)
+        BlockBoundsRegistry.transfer(block, grown)
+        rects[index] = RectF(newLeft, rects[index].top, newLeft + newWidth, rects[index].bottom)
+        return grown
+    }
+
+    /** The original language is one whose text can be written vertically. */
+    private fun isVerticalSourceLanguage(language: TextTranslatorLanguage?): Boolean = when (language) {
+        TextTranslatorLanguage.JAPANESE,
+        TextTranslatorLanguage.KOREAN,
+        TextTranslatorLanguage.CHINESESIM,
+        TextTranslatorLanguage.CHINESETRAD,
+        -> true
+        else -> false
+    }
+
+    /** The angle of the block is vertical (near 90 or -90 degrees), not horizontal. */
+    private fun isVerticalAngle(angle: Float): Boolean {
+        val normalized = ((angle % 180f) + 180f) % 180f
+        return abs(normalized - 90f) <= VERTICAL_ANGLE_TOLERANCE
+    }
+
+    /**
+     * The angle of a horizontal translation for a box with the angle of its original text: text that reads downwards
+     * is at 90 degrees, and only its tilt away from that (or away from 0) is kept.
+     */
+    private fun uprightAngle(angle: Float): Float = angle - 90f * Math.round(angle / 90f)
 
     private fun maxSizeFor(width: Float, longest: Float): Float =
         floor(width * FIT_SAFETY * MEASURE_SIZE / longest)
