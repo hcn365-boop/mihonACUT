@@ -70,12 +70,14 @@ object PageColorizer {
     private const val MAX_CHROMA_CACHE_BYTES = 256L * 1024 * 1024
     private const val JPEG_QUALITY = 95
 
-    /**
+
+        /**
      * When the setting "read the text from the original image" is on, pages whose short side is at least this
      * many pixels are read right away from the original, while the image steps run. Smaller pages wait for the
      * enlarged image, which reads better. With the setting off, the text is always read from the image the
      * image steps made (enlarged / colorized).
      */
+
     private const val EARLY_OCR_MIN_SHORT_SIDE = 900
 
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
@@ -84,15 +86,10 @@ object PageColorizer {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Separate locks so upscaling, active colorization, and background prefetch do not block each other unnecessarily.
     private val upscaleMutex = Mutex()
     private val colorizeMutex = Mutex()
     private val prefetchChromaMutex = Mutex()
 
-    /**
-     * Pages being processed by the background prefetch, keyed by cache name. A display request for the same
-     * page waits for it instead of running the same upscale/colorize work a second time.
-     */
     private val prefetchInFlight = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private class EngineManager<T : Closeable>(private val maxEntries: Int = 2) {
@@ -183,10 +180,6 @@ object PageColorizer {
         }
     }
 
-    /**
-     * @param allowDirectBitmap false when the viewer needs encoded bytes (dual page split, rotation, crop borders):
-     * the bitmap is then encoded here, so the work already done is never thrown away.
-     */
     suspend fun processForDisplay(
         context: Context,
         source: BufferedSource,
@@ -486,8 +479,8 @@ object PageColorizer {
                         ioScope.launch {
                             runCatching {
                                 if (!upscaledBitmap.isRecycled) {
-                                    val bytes = encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stageAsync")
-                                    saveCachedPage(stageFile, bytes)
+                                    val encoded = encode(upscaledBitmap, upscaledBitmap.hasAlpha(), "stageAsync")
+                                    saveCachedPage(stageFile, encoded)
                                 }
                             }
                         }
@@ -1201,11 +1194,12 @@ object PageColorizer {
         trimCache(dir, AiConfig.cacheBytes)
     }
 
+    // Reuses _v2 chroma cache because chroma prediction does not depend on smart saturation.
     private fun chromaFile(context: Context, imageHash: String, model: File, sharpenScale: Float = 0f): File {
         val suffix = if (sharpenScale == 0f) "" else "_sh${sharpenScale.roundToInt()}"
         return File(
             File(context.cacheDir, CHROMA_CACHE_DIR),
-            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + suffix + "_v3",
+            imageHash + "_" + model.length() + (if (samActive(context)) "_sam" else "") + suffix + "_v2",
         )
     }
 
