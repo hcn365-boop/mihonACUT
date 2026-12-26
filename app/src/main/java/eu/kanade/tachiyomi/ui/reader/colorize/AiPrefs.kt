@@ -34,6 +34,15 @@ class AiPrefs(
     val colorizeSaturationEnabled: Preference<Boolean> = own(base.colorizeSaturationEnabled)
     val colorizeSaturation: Preference<Int> = own(base.colorizeSaturation)
     val colorizeOverlayAlpha: Preference<Int> = own(base.colorizeOverlayAlpha)
+    val colorizeSmartBoost: Preference<Int> = own(base.colorizeSmartBoost)
+    val colorizeSmartHighlightStrength: Preference<Int> = own(base.colorizeSmartHighlightStrength)
+    val colorizeSmartHighlightStart: Preference<Int> = own(base.colorizeSmartHighlightStart)
+    val colorizeSmartHighlightEnd: Preference<Int> = own(base.colorizeSmartHighlightEnd)
+    val colorizeSmartColorfulGuard: Preference<Int> = own(base.colorizeSmartColorfulGuard)
+    val colorizeSmartShadowGuard: Preference<Int> = own(base.colorizeSmartShadowGuard)
+    val colorizeSmartMaxFactor: Preference<Int> = own(base.colorizeSmartMaxFactor)
+    val colorizeSmartClipTarget: Preference<Int> = own(base.colorizeSmartClipTarget)
+    val colorizeSmartGuardFloor: Preference<Int> = own(base.colorizeSmartGuardFloor)
 
     val upscaleEnabled: Preference<Boolean> = own(base.upscaleEnabled)
     val upscaleRestoreModel: Preference<String> = own(base.upscaleRestoreModel)
@@ -139,6 +148,15 @@ class AiPrefs(
     val appearancePrefs: List<Preference<*>> = listOf(
         colorizeEnabled, colorizeUseSam, colorizeIntensity, colorizeHueShift, colorizeMaxMegapixels,
         colorizeSaturationEnabled, colorizeSaturation, colorizeOverlayAlpha,
+        colorizeSmartBoost,
+        colorizeSmartHighlightStrength,
+        colorizeSmartHighlightStart,
+        colorizeSmartHighlightEnd,
+        colorizeSmartColorfulGuard,
+        colorizeSmartShadowGuard,
+        colorizeSmartMaxFactor,
+        colorizeSmartClipTarget,
+        colorizeSmartGuardFloor,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
         upscaleFinalPassEnabled, upscaleFinalPassKeepSize, upscaleFinalPassMaxMegapixels,
@@ -164,6 +182,15 @@ class AiPrefs(
         reset(colorizeSaturationEnabled)
         reset(colorizeSaturation)
         reset(colorizeOverlayAlpha)
+        reset(colorizeSmartBoost)
+        reset(colorizeSmartHighlightStrength)
+        reset(colorizeSmartHighlightStart)
+        reset(colorizeSmartHighlightEnd)
+        reset(colorizeSmartColorfulGuard)
+        reset(colorizeSmartShadowGuard)
+        reset(colorizeSmartMaxFactor)
+        reset(colorizeSmartClipTarget)
+        reset(colorizeSmartGuardFloor)
         reset(upscaleEnabled)
         reset(upscaleRestoreModel)
         reset(upscaleMainModel)
@@ -263,6 +290,15 @@ class AiPrefs(
         copy(base.colorizeSaturationEnabled)
         copy(base.colorizeSaturation)
         copy(base.colorizeOverlayAlpha)
+        copy(base.colorizeSmartBoost)
+        copy(base.colorizeSmartHighlightStrength)
+        copy(base.colorizeSmartHighlightStart)
+        copy(base.colorizeSmartHighlightEnd)
+        copy(base.colorizeSmartColorfulGuard)
+        copy(base.colorizeSmartShadowGuard)
+        copy(base.colorizeSmartMaxFactor)
+        copy(base.colorizeSmartClipTarget)
+        copy(base.colorizeSmartGuardFloor)
         copy(base.upscaleEnabled)
         copy(base.upscaleRestoreModel)
         copy(base.upscaleMainModel)
