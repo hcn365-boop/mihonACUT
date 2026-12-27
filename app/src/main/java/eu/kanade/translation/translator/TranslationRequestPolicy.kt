@@ -18,7 +18,8 @@ class TranslationRateLimitedException(message: String, val retryAfterMs: Long = 
  * - at least [minIntervalMs] (plus a random part) pass between the starts of two requests;
  * - a temporary failure (timeout, server error) is tried again after a growing wait, up to [maxAttempts];
  * - when the service refuses us (HTTP 429 or 403, or a web page instead of an answer) the engine pauses for
- *   30 seconds, then 1 minute, 2 minutes... up to 15 minutes, and does not send anything meanwhile.
+ *   10 seconds, then 20, 40, 80 seconds... up to 2 minutes, and does not send anything meanwhile. A longer
+ *   pause asked for by the service (Retry-After) is cut to the same 2 minutes.
  *
  * Make ONE policy per service (a shared `companion object` value), not one per translator object, because the
  * limits belong to the service and not to a page or a chapter.
@@ -96,15 +97,25 @@ class RequestPolicy(
 
     private fun startCooldown(retryAfterMs: Long) {
         strikes++
-        val growing = (30_000L shl (strikes - 1).coerceAtMost(5)).coerceAtMost(MAX_COOLDOWN_MS)
-        blockedUntil = maxOf(blockedUntil, System.currentTimeMillis() + maxOf(retryAfterMs, growing))
+        val growing = (BASE_COOLDOWN_MS shl (strikes - 1).coerceAtMost(MAX_DOUBLINGS)).coerceAtMost(MAX_COOLDOWN_MS)
+        // What the service asks for counts, but never more than the limit: a Retry-After of an hour must not
+        // keep the engine silent for an hour.
+        val pause = maxOf(retryAfterMs.coerceIn(0L, MAX_COOLDOWN_MS), growing)
+        blockedUntil = maxOf(blockedUntil, System.currentTimeMillis() + pause)
     }
 
     private fun backoff(attempt: Int): Long = (1000L shl (attempt - 1).coerceAtMost(4)) + Random.nextLong(0, 500)
 
     companion object {
-        private const val MAX_WAIT_MS = 2 * 60_000L
-        private const val MAX_COOLDOWN_MS = 15 * 60_000L
+        /** A pause up to this long is waited out; a longer one is reported at once instead of freezing the page. */
+        private const val MAX_WAIT_MS = 20_000L
+
+        /** The first pause after a refusal, doubled after every further refusal in a row... */
+        private const val BASE_COOLDOWN_MS = 50_000L
+        private const val MAX_DOUBLINGS = 4
+
+        /** ...and the longest the engine stays silent, whatever the service asks for. */
+        private const val MAX_COOLDOWN_MS = 2 * 30_000L
 
         /**
          * Call with the HTTP status of every answer. Does nothing for a success; otherwise throws the exception
