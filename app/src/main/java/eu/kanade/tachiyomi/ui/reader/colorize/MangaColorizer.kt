@@ -62,7 +62,7 @@ data class SmartSaturationParams(
 /**
  * Runs the Manga Light V6 generator (v6_generator.onnx) on a page.
  *
- * Dynamically scales input dimensions to preserve aspect ratio within [MIN_SIDE..MAX_SIDE]
+ * Dynamically scales input dimensions to preserve aspect ratio anchored at [MAX_SIDE]
  * (aligned to multiples of [STRIDE]) when the ONNX model supports dynamic spatial shapes,
  * falling back to 512x512 if the model requires fixed spatial dimensions.
  *
@@ -233,7 +233,7 @@ class MangaColorizer(
             val modelRgb = m.mat(chroma.height, chroma.width, CvType.CV_32FC3)
             modelRgb.put(0, 0, chroma.rgb)
 
-            // Apply smart saturation at the small model resolution (shortSide ~ 512) before upscaling.
+            // Apply smart saturation at the small model resolution before upscaling.
             if (smartSaturation != 1f) {
                 applyOnePassSmartSaturation(m, modelRgb, smartSaturation, smartParams)
             }
@@ -558,7 +558,7 @@ class MangaColorizer(
     companion object {
         const val MIN_SIDE = 512
         const val MAX_SIDE = 768
-        const val STRIDE = 64
+        const val STRIDE = 32
         private const val PRE_REDUCE_FACTOR = 2
 
         private const val MIN_LUMA_SPAN = 0.01f
@@ -569,27 +569,14 @@ class MangaColorizer(
                 return MIN_SIDE to MIN_SIDE
             }
             val aspect = srcWidth.toDouble() / srcHeight.toDouble()
-            var targetW: Double
-            var targetH: Double
-
-            if (aspect >= 1.0) {
-                targetH = MIN_SIDE.toDouble()
-                targetW = targetH * aspect
-                if (targetW > MAX_SIDE) {
-                    targetW = MAX_SIDE.toDouble()
-                    targetH = targetW / aspect
-                }
+            val (targetW, targetH) = if (aspect >= 1.0) {
+                MAX_SIDE.toDouble() to (MAX_SIDE.toDouble() / aspect)
             } else {
-                targetW = MIN_SIDE.toDouble()
-                targetH = targetW / aspect
-                if (targetH > MAX_SIDE) {
-                    targetH = MAX_SIDE.toDouble()
-                    targetW = targetH * aspect
-                }
+                (MAX_SIDE.toDouble() * aspect) to MAX_SIDE.toDouble()
             }
 
-            val snappedW = ((targetW / STRIDE).roundToInt() * STRIDE).coerceIn(MIN_SIDE, MAX_SIDE)
-            val snappedH = ((targetH / STRIDE).roundToInt() * STRIDE).coerceIn(MIN_SIDE, MAX_SIDE)
+            val snappedW = ((targetW / STRIDE).roundToInt() * STRIDE).coerceAtLeast(STRIDE)
+            val snappedH = ((targetH / STRIDE).roundToInt() * STRIDE).coerceAtLeast(STRIDE)
             return snappedW to snappedH
         }
 
