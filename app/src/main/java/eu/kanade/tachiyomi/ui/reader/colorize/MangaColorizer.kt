@@ -29,20 +29,20 @@ data class SmartSaturationParams(
     /** The part of a boost above 100% that is applied (0.45 = 45% of it). */
     val boost: Float = 0.45f,
     /** How much saturation is taken away in bright areas, at full protection. */
-    val highlightStrength: Float = 0.70f,
+    val highlightStrength: Float = 0.80f,
     /** Brightness where the protection of bright areas starts, and where it is full. */
     val highlightStart: Float = 0.65f,
-    val highlightEnd: Float = 0.96f,
+    val highlightEnd: Float = 1.00f,
     /** How much saturation is taken away from colors that are already strong. */
-    val colorfulGuard: Float = 0.45f,
+    val colorfulGuard: Float = 0.60f,
     /** How much saturation is taken away in the darkest areas. */
-    val shadowGuard: Float = 0.20f,
-    /** The most any single color may be boosted (1.15 = 115%). */
-    val maxFactor: Float = 1.15f,
+    val shadowGuard: Float = 0.15f,
+    /** The most any single color may be boosted (2.0 = 200%). */
+    val maxFactor: Float = 2.0f,
     /** The share of colored pixels that may reach the maximum before the boost is lowered for the page. */
-    val clipTarget: Float = 0.03f,
+    val clipTarget: Float = 0.05f,
     /** The lowest value the page guard may bring the boost down to. */
-    val guardFloor: Float = 0.55f,
+    val guardFloor: Float = 0.70f,
 ) {
     /** Short text of the values, part of the name of the saved pages. */
     val signature: String
