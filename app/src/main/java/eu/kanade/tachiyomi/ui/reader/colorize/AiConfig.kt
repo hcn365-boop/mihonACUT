@@ -156,9 +156,9 @@ class AiSnapshot(
     val translationHidden: Boolean = false,
     val translateCollisionPadding: Float = 1.0f,
     /** 1 = colors as they are; more makes the colors of processed pages stronger. */
-    val saturation: Float = 1.5f,
+    val saturation: Float = 2.0f,
     /** How strongly the light filter over colorized pages is mixed in, 0 (no filter) to 255. */
-    val colorizeOverlayAlpha: Int = 141,
+    val colorizeOverlayAlpha: Int = 115,
     /** How the saturation boost holds back in bright areas, strong colors and the dark. */
     val smartSaturationParams: SmartSaturationParams = SmartSaturationParams(),
     /** The manga this snapshot is for, when it is not the one in [MangaTranslationContext] (post-download jobs). */
