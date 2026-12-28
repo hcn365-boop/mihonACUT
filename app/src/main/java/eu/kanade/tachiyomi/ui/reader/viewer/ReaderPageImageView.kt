@@ -7,6 +7,8 @@ import android.graphics.RectF
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -74,6 +76,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
     /** The zoom and place of the image that is being replaced, applied when the new image is ready. */
     private var pendingRestore: ViewState? = null
 
+    /**
+     * Viewers whose stream is still being read on a background thread of the library (from setImage to
+     * onReady or the error). Recycling or resetting such a viewer frees the memory that thread reads, and the
+     * app dies with a native crash (SIGSEGV in DirectByteBuffer.get). Such a viewer is retired instead.
+     */
+    private val readingStream = HashSet<SubsamplingScaleImageView>()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private class ViewState(val width: Float, val scale: Float, val center: PointF)
 
     var onImageLoaded: (() -> Unit)? = null
@@ -110,6 +121,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     open fun onPageSelected(forward: Boolean) {
         with(pageView as? SubsamplingScaleImageView) {
             if (this == null) return
+            val view: SubsamplingScaleImageView = this
             if (isReady) {
                 landscapeZoom(forward)
             } else {
@@ -117,6 +129,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 setOnImageEventListener(
                     object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                         override fun onReady() {
+                            readingStream.remove(view)
                             if (gen != requestGeneration) return
                             setupZoom(config)
                             landscapeZoom(forward)
@@ -124,6 +137,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                         }
 
                         override fun onImageLoadError(e: Exception) {
+                            readingStream.remove(view)
                             if (gen != requestGeneration) return
                             onImageLoadError(e)
                         }
@@ -219,13 +233,48 @@ open class ReaderPageImageView @JvmOverloads constructor(
         pageView?.let {
             when (it) {
                 is SubsamplingScaleImageView -> {
-                    it.setOnImageEventListener(null)
-                    it.recycle()
+                    if (it in readingStream) {
+                        // Its stream is still being read: it goes away, and is recycled when that is done.
+                        retire(it)
+                        removeView(it)
+                        pageView = null
+                    } else {
+                        it.setOnImageEventListener(null)
+                        it.recycle()
+                    }
                 }
                 is AppCompatImageView -> it.dispose()
             }
             it.isVisible = false
         }
+    }
+
+    /**
+     * Keeps [view] (already taken off the screen) until the library has read its stream, then recycles it. A
+     * limit makes sure it does not wait for ever.
+     */
+    private fun retire(view: SubsamplingScaleImageView) {
+        var released = false
+        val release = Runnable {
+            if (!released) {
+                released = true
+                readingStream.remove(view)
+                view.setOnImageEventListener(null)
+                view.recycle()
+            }
+        }
+        view.setOnImageEventListener(
+            object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
+                override fun onReady() {
+                    mainHandler.post(release)
+                }
+
+                override fun onImageLoadError(e: Exception) {
+                    mainHandler.post(release)
+                }
+            },
+        )
+        mainHandler.postDelayed(release, RETIRE_TIMEOUT_MS)
     }
 
     /**
@@ -288,7 +337,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
         loadRequest = null
         animRequest?.dispose()
         animRequest = null
-        if (pageView is SubsamplingScaleImageView) return
+        val existing = pageView as? SubsamplingScaleImageView
+        if (existing != null) {
+            // A viewer that is still reading its stream must not be reset: it is replaced by a new one.
+            if (existing !in readingStream) return
+            retire(existing)
+        }
         removeView(pageView)
 
         pageView = if (isWebtoon) {
@@ -342,6 +396,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         data: Any,
         config: Config,
     ) = (pageView as? SubsamplingScaleImageView)?.apply {
+        val view = this
         val currentGen = ++requestGeneration
         setDoubleTapZoomDuration(config.zoomDuration.getSystemScaledDuration())
         setMinimumScaleType(config.minimumScaleType)
@@ -350,6 +405,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         setOnImageEventListener(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
+                    readingStream.remove(view)
                     if (currentGen != requestGeneration) return
                     setupZoom(config)
                     val restored = restorePendingState()
@@ -358,6 +414,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 }
 
                 override fun onImageLoadError(e: Exception) {
+                    readingStream.remove(view)
                     if (currentGen != requestGeneration) return
                     this@ReaderPageImageView.onImageLoadError(e)
                 }
@@ -384,6 +441,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             }
             is BufferedSource -> {
                 if (!isWebtoon) {
+                    readingStream.add(view)
                     setImage(ImageSource.inputStream(data.inputStream()))
                     isVisible = true
                     return@apply
@@ -530,3 +588,6 @@ private const val MAX_ZOOM_SCALE = 5F
 
 /** The image counts as zoomed in when its scale is this much bigger than the smallest one. */
 private const val ZOOMED_FACTOR = 1.05F
+
+/** A viewer that was taken off the screen while reading its stream is recycled after this long at the latest. */
+private const val RETIRE_TIMEOUT_MS = 15_000L
