@@ -127,6 +127,12 @@ class AiSnapshot(
     val upscaleMaxOutputPixels: Long = 12_000_000L,
     val upscaleNormalizeEnabled: Boolean = true,
     val upscaleNormalizeSide: Int = 1279,
+    /** Remove the screentone before cleaning and upscaling; the percent the page is shrunk first (0..50). */
+    val descreenEnabled: Boolean = false,
+    val descreenShrinkPercent: Int = 15,
+    /** Side of the tiles the screentone model reads, and the margin of real pixels around each, in pixels. */
+    val descreenTile: Int = 256,
+    val descreenOverlap: Int = 16,
     /** Estimated memory one page may need while being processed. Bigger pages are left as they are. */
     val memoryBudgetBytes: Long = 1024L * 1024 * 1024,
     /** Disk cache of processed pages. */
@@ -213,6 +219,10 @@ object AiConfig {
     val upscaleMaxOutputPixels: Long get() = s.upscaleMaxOutputPixels
     val upscaleNormalizeEnabled: Boolean get() = s.upscaleNormalizeEnabled
     val upscaleNormalizeSide: Int get() = s.upscaleNormalizeSide
+    val descreenEnabled: Boolean get() = s.descreenEnabled
+    val descreenShrinkPercent: Int get() = s.descreenShrinkPercent
+    val descreenTile: Int get() = s.descreenTile
+    val descreenOverlap: Int get() = s.descreenOverlap
     val memoryBudgetBytes: Long get() = s.memoryBudgetBytes
     val cacheBytes: Long get() = s.cacheBytes
     val pagePreload: Int get() = s.pagePreload
@@ -253,7 +263,7 @@ object AiConfig {
         get() = s.mangaSourceLang.orEmpty().ifEmpty { MangaTranslationContext.sourceLang }
 
     val anyEnabled: Boolean
-        get() = s.colorizeEnabled || s.upscaleEnabled || s.upscaleNormalizeEnabled ||
+        get() = s.colorizeEnabled || s.upscaleEnabled || s.upscaleNormalizeEnabled || s.descreenEnabled ||
             s.upscaleFinalPassEnabled || s.translation != null ||
             (!isPost && usePostProcessed() && PostProcessStore.maybeHasResults)
 
@@ -386,6 +396,10 @@ object AiConfig {
             upscaleMaxOutputPixels = p.upscaleMaxOutputMegapixels.get() * 1_000_000L,
             upscaleNormalizeEnabled = p.upscaleNormalizeEnabled.get(),
             upscaleNormalizeSide = p.upscaleNormalizeShortSide.get(),
+            descreenEnabled = p.upscaleDescreenEnabled.get(),
+            descreenShrinkPercent = p.upscaleDescreenShrink.get().coerceIn(0, 50),
+            descreenTile = p.upscaleDescreenTile.get().coerceIn(DescreentoneModel.MIN_TILE, DescreentoneModel.MAX_TILE),
+            descreenOverlap = p.upscaleDescreenOverlap.get().coerceIn(0, 64),
             memoryBudgetBytes = p.aiMemoryBudgetMb.get() * 1024L * 1024,
             cacheBytes = p.aiCacheSizeMb.get() * 1024L * 1024,
             pagePreload = p.pagePreloadCount.get(),
