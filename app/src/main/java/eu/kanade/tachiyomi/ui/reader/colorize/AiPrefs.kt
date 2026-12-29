@@ -51,6 +51,10 @@ class AiPrefs(
     val upscaleMaxOutputMegapixels: Preference<Int> = own(base.upscaleMaxOutputMegapixels)
     val upscaleNormalizeEnabled: Preference<Boolean> = own(base.upscaleNormalizeEnabled)
     val upscaleNormalizeShortSide: Preference<Int> = own(base.upscaleNormalizeShortSide)
+    val upscaleDescreenEnabled: Preference<Boolean> = own(base.upscaleDescreenEnabled)
+    val upscaleDescreenShrink: Preference<Int> = own(base.upscaleDescreenShrink)
+    val upscaleDescreenTile: Preference<Int> = own(base.upscaleDescreenTile)
+    val upscaleDescreenOverlap: Preference<Int> = own(base.upscaleDescreenOverlap)
     val upscalePreloadCount: Preference<Int> = own(base.upscalePreloadCount)
     val upscaleFinalPassEnabled: Preference<Boolean> = own(base.upscaleFinalPassEnabled)
     val upscaleFinalPassKeepSize: Preference<Boolean> = own(base.upscaleFinalPassKeepSize)
@@ -159,6 +163,7 @@ class AiPrefs(
         colorizeSmartGuardFloor,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
+        upscaleDescreenEnabled, upscaleDescreenShrink, upscaleDescreenTile, upscaleDescreenOverlap,
         upscaleFinalPassEnabled, upscaleFinalPassKeepSize, upscaleFinalPassMaxMegapixels,
         translateShowOriginal,
     ) + translationPrefs
@@ -198,6 +203,10 @@ class AiPrefs(
         reset(upscaleMaxOutputMegapixels)
         reset(upscaleNormalizeEnabled)
         reset(upscaleNormalizeShortSide)
+        reset(upscaleDescreenEnabled)
+        reset(upscaleDescreenShrink)
+        reset(upscaleDescreenTile)
+        reset(upscaleDescreenOverlap)
         reset(upscalePreloadCount)
         reset(upscaleFinalPassEnabled)
         reset(upscaleFinalPassKeepSize)
@@ -306,6 +315,10 @@ class AiPrefs(
         copy(base.upscaleMaxOutputMegapixels)
         copy(base.upscaleNormalizeEnabled)
         copy(base.upscaleNormalizeShortSide)
+        copy(base.upscaleDescreenEnabled)
+        copy(base.upscaleDescreenShrink)
+        copy(base.upscaleDescreenTile)
+        copy(base.upscaleDescreenOverlap)
         copy(base.upscalePreloadCount)
         copy(base.upscaleFinalPassEnabled)
         copy(base.upscaleFinalPassKeepSize)
