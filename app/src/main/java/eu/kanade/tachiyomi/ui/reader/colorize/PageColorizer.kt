@@ -80,6 +80,9 @@ object PageColorizer {
 
     private const val EARLY_OCR_MIN_SHORT_SIDE = 900
 
+    /** What the screentone step needs per pixel of the page: the page, its answer and the work buffers. */
+    private const val DESCREEN_BYTES_PER_PIXEL = 8L
+
     private const val DEFAULT_COLORIZE_FILTER_RED = 255
     private const val DEFAULT_COLORIZE_FILTER_GREEN = 255
     private const val DEFAULT_COLORIZE_FILTER_BLUE = 255
@@ -139,6 +142,7 @@ object PageColorizer {
     private val colorizerManager = EngineManager<MangaColorizer>(maxEntries = 1)
     private val upscalerManager = EngineManager<PageUpscaler>(maxEntries = 1)
     private val acnetManager = EngineManager<Anime4kUpscaler>(maxEntries = 1)
+    private val descreenManager = EngineManager<DescreentoneModel>(maxEntries = 1)
 
     fun modelFile(context: Context): File = File(File(context.filesDir, MODEL_DIR), COLORIZER_FILE)
 
@@ -164,6 +168,7 @@ object PageColorizer {
         colorizerManager.reset()
         upscalerManager.reset()
         acnetManager.reset()
+        descreenManager.reset()
     }
 
     suspend fun colorize(context: Context, source: BufferedSource, intensity: Float): BufferedSource =
@@ -285,7 +290,8 @@ object PageColorizer {
             val wantFinal = AiConfig.upscaleFinalPassEnabled && acnetReady(context)
             val translation = if (translate) AiConfig.translation else null
             val wantShrink = AiConfig.normalizeSide > 0
-            if (!wantColor && !wantUpscale && !wantShrink && !wantFinal && translation == null) {
+            val wantDescreen = descreenReady(context)
+            if (!wantColor && !wantUpscale && !wantShrink && !wantFinal && !wantDescreen && translation == null) {
                 logcat(LogPriority.DEBUG) { "[Perf] SKIP -> No AI/translation operations enabled" }
                 return@coroutineScope null
             }
@@ -307,25 +313,43 @@ object PageColorizer {
 
             val doColor = wantColor && pixels <= AiConfig.colorizeMaxPixels
             val shortSide = minOf(bounds.outWidth, bounds.outHeight)
+            // The page is shrunk once. When both the shrink step and the screentone step want it smaller, the one
+            // that makes it smaller wins, so it is never shrunk twice.
             val normalize = AiConfig.normalizeSide
-            val upscaleInputPixels = if (normalize in 1 until shortSide) {
-                val ratio = normalize.toDouble() / shortSide
+            val descreenSide = if (wantDescreen && AiConfig.descreenShrinkPercent > 0) {
+                (shortSide * (100 - AiConfig.descreenShrinkPercent) / 100.0).roundToInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            val shrinkTarget = listOf(normalize, descreenSide).filter { it in 1 until shortSide }.minOrNull() ?: 0
+            val upscaleInputPixels = if (shrinkTarget > 0) {
+                val ratio = shrinkTarget.toDouble() / shortSide
                 (pixels * ratio * ratio).toLong()
             } else {
                 pixels
             }
             val doUpscale = wantUpscale && upscaleInputPixels <= AiConfig.upscaleMaxPixels
-            val doShrink = normalize in 1 until shortSide
+            val doShrink = shrinkTarget > 0
+            val doDescreen = wantDescreen && upscaleInputPixels * DESCREEN_BYTES_PER_PIXEL <= AiConfig.memoryBudgetBytes
             val translationConfig = translation?.takeIf { pixels <= AiConfig.colorizeMaxPixels }
-            if (!doColor && !doUpscale && !doShrink && !wantFinal && translationConfig == null) {
+            if (!doColor && !doUpscale && !doShrink && !doDescreen && !wantFinal && translationConfig == null) {
                 logcat(LogPriority.DEBUG) { "[Perf] SKIP -> Image exceeds pixel limits for enabled operations (${bounds.outWidth}x${bounds.outHeight})" }
                 return@coroutineScope null
             }
 
             val imageHash = logStep("hashImage") { hash(bytes) }
             if (translationConfig != null) ChapterTranslationFile.noteSeen(imageHash)
-            val shrinkSide = if (doShrink) normalize else 0
-            val baseName = baseName(context, imageHash, if (doColor) intensity else -1f, doUpscale, shrinkSide, colorModel, samActive(context))
+            val shrinkSide = if (doShrink) shrinkTarget else 0
+            val baseName = baseName(
+                context,
+                imageHash,
+                if (doColor) intensity else -1f,
+                doUpscale,
+                shrinkSide,
+                colorModel,
+                samActive(context),
+                doDescreen,
+            )
             val effective = translationConfig?.effectiveSettings()
             val finalName = translationConfig?.let { config ->
                 val s = effective!!
@@ -367,7 +391,7 @@ object PageColorizer {
                 }
             }
 
-            val imageStageChanged = doColor || doUpscale || doShrink || wantFinal
+            val imageStageChanged = doColor || doUpscale || doShrink || doDescreen || wantFinal
             val stageFile = cacheFile(context, baseName)
             val stageBytes: ByteArray? = if (imageStageChanged) {
                 logStep("0.readStageCache(name=$baseName)") { readStageBytes(stageFile) }
@@ -412,9 +436,9 @@ object PageColorizer {
 
             val upscaledBitmap: Bitmap? = when {
                 stageBitmap != null -> stageBitmap
-                doUpscale || doShrink || wantFinal -> {
-                    logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, final=$wantFinal)") {
-                        upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal)
+                doUpscale || doShrink || doDescreen || wantFinal -> {
+                    logStep("1.upscaleFirst(hash=$imageHash, w=${bounds.outWidth}, h=${bounds.outHeight}, upscale=$doUpscale, shrink=$shrinkSide, descreen=$doDescreen, final=$wantFinal)") {
+                        upscaleFirstBitmap(context, bytes, imageHash, doUpscale, shrinkSide, pixels, wantFinal, doDescreen)
                     }
                 }
                 else -> null
@@ -640,6 +664,7 @@ object PageColorizer {
         shrinkSide: Int,
         pixels: Long,
         wantFinal: Boolean,
+        doDescreen: Boolean,
     ): Bitmap? {
         val cancelContext = currentCoroutineContext()
         val cancelCheck: () -> Unit = { cancelContext.ensureActive() }
@@ -653,7 +678,7 @@ object PageColorizer {
         try {
             val upscale = doUpscale && !original.hasAlpha()
             val finalPass = wantFinal && acnetReady(context) && !original.hasAlpha()
-            if (!upscale && !finalPass) {
+            if (!upscale && !finalPass && !doDescreen) {
                 if (working !== original) {
                     original.recycle()
                     return working
@@ -673,6 +698,17 @@ object PageColorizer {
 
             logStep("1d.upscaleMutexLock(hash=$imageHash)") {
                 upscaleMutex.withLock {
+                    if (doDescreen) {
+                        // Before cleaning and upscaling: the dots of the screentone are removed at the shrunk size.
+                        val cleaned = logStep(
+                            "1c.descreentone(hash=$imageHash, tile=${AiConfig.descreenTile}, overlap=${AiConfig.descreenOverlap})",
+                        ) {
+                            descreenEngine(context)
+                                .process(current, AiConfig.descreenTile, AiConfig.descreenOverlap, cancelCheck)
+                        }
+                        if (current !== working && !current.isRecycled) current.recycle()
+                        current = cleaned
+                    }
                     if (upscale) {
                         val enlarged = logStep("1e.upscalerEngine.process(hash=$imageHash)") {
                             (upscalerEngine(context) ?: error("No upscaler model"))
@@ -709,7 +745,7 @@ object PageColorizer {
             if (current !== working && current !== original && !current.isRecycled) current.recycle()
             if (working !== original && !working.isRecycled) working.recycle()
             if (!original.isRecycled) original.recycle()
-            val accelerated = doUpscale && AiConfig.upscaleAcceleration != Acceleration.CPU
+            val accelerated = (doUpscale || doDescreen) && AiConfig.upscaleAcceleration != Acceleration.CPU
             if (accelerated && !acceleratorFailed) {
                 acceleratorFailed = true
                 upscaleMutex.withLock { releaseEngines() }
@@ -1131,6 +1167,23 @@ object PageColorizer {
 
     private fun upscaleSignature(): String = "m_${AiConfig.upscaleRestoreModel}_${AiConfig.upscaleMainModel}"
 
+    /** The screentone step is on and the model file is in the assets of the app. */
+    private fun descreenReady(context: Context): Boolean =
+        AiConfig.descreenEnabled && DescreentoneModel.isAvailable(context)
+
+    private fun descreenEngine(context: Context): DescreentoneModel {
+        val acceleration = if (acceleratorFailed) Acceleration.CPU else AiConfig.upscaleAcceleration
+        val key = "descreen_${acceleration}_${AiConfig.aiThreads}_${OrtSessions.optionsSignature()}"
+        return descreenManager.getOrPut(key) {
+            logcat(LogPriority.DEBUG) { "[Perf] Creating DescreentoneModel engine ($acceleration, threads=${AiConfig.aiThreads})" }
+            DescreentoneModel(context, acceleration, AiConfig.aiThreads)
+        }
+    }
+
+    /** The screentone settings, in the name of a saved page. Empty when the step is not run. */
+    private fun descreenStamp(descreen: Boolean): String =
+        if (descreen) "_d${AiConfig.descreenShrinkPercent}_${AiConfig.descreenTile}_${AiConfig.descreenOverlap}" else ""
+
     private fun upscalerEngine(context: Context): PageUpscaler? {
         val files = chosenModelFiles(context)
         if (files.isEmpty() || files.any { it.length() == 0L }) return null
@@ -1174,13 +1227,14 @@ object PageColorizer {
         shrinkSide: Int,
         colorModel: File,
         sam: Boolean,
+        descreen: Boolean,
     ): String {
         val color = if (intensity < 0f) "n" else (intensity * 100).roundToInt().toString()
         val sharpenStamp = if (intensity < 0f) "" else "_sh${abs(AiConfig.colorizeHueShift).roundToInt()}"
         val overlayStamp = if (intensity < 0f) "" else "_ov${AiConfig.colorizeOverlayAlpha}"
         val upscaleStamp = if (upscale) "${upscaleSignature()}_${AiConfig.upscaleMaxOutputPixels / 1_000_000}" else "n"
         val finalPassStamp = "_f${if (AiConfig.upscaleFinalPassEnabled) "1" else "0"}${if (AiConfig.upscaleFinalPassKeepSize) "k" else "g"}${AiConfig.upscaleFinalPassMaxPixels / 1_000_000}"
-        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}_ss1${smartStamp()}"
+        return "${imageHash}_c${color}${sharpenStamp}${overlayStamp}${if (sam) "s" else ""}_${colorModel.length()}_u${upscaleStamp}_s$shrinkSide${finalPassStamp}_t${(AiConfig.saturation * 100).roundToInt()}_ss1${smartStamp()}${descreenStamp(descreen)}"
     }
 
     /** The settings of the smart saturation, in the name of a saved page. Empty with the default values. */
