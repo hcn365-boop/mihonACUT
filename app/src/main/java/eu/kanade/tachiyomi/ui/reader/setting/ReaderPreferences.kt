@@ -209,6 +209,12 @@ class ReaderPreferences(
 
     val upscaleNormalizeShortSide: Preference<Int> = preferenceStore.getInt("pref_upscale_normalize_side", 1080)
 
+    // Shrinking the page by a percent (1..50) before it is processed, besides the shrink to a short side. When both
+    // are on, the one that makes the page smaller is used.
+    val upscaleShrinkPercentEnabled: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_upscale_shrink_percent_enabled", false)
+    val upscaleShrinkPercent: Preference<Int> = preferenceStore.getInt("pref_upscale_shrink_percent", 15)
+
     // Names (without .onnx) of the Anime4K models; empty means not used
     val upscaleRestoreModel: Preference<String> = preferenceStore.getString("pref_upscale_restore_model", "")
 
