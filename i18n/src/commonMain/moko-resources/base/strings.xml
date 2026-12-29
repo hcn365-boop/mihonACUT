@@ -1165,6 +1165,9 @@
     <string name="ai_download_failed">Download failed</string>
 
     <string name="ai_upscale_enabled">Upscale pages</string>
+    <string name="ai_upscale_shrink_percent_enabled">1. Shrink the page by a percent first — best if you want to reduce screentone in manga</string>
+    <string name="ai_upscale_shrink_percent">Shrink by (at most 50%)</string>
+    <string name="ai_upscale_shrink_both_note">When both shrink settings are on, the one that makes the page smaller is used, so the page is shrunk only once.</string>
     <string name="ai_upscale_pipeline_order">Steps run in this order: 1 shrink, 2 clean, 3 upscale, 4 final pass.</string>
     <string name="ai_upscale_shrink_enabled">1. Shrink big pages first</string>
     <string name="ai_upscale_shrink_side">Shrink to short side</string>
