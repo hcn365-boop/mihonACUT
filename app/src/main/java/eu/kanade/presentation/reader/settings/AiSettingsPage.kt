@@ -105,7 +105,9 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                runInstall(context, { status = it }) { ColorizerModelInstaller.importModel(context, ModelKind.COLORIZER, uri) }
+                runInstall(context, {
+                    status = it
+                }) { ColorizerModelInstaller.importModel(context, ModelKind.COLORIZER, uri) }
                 refresh()
             }
         }
@@ -239,6 +241,7 @@ internal fun colorizeTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf<P
 internal fun UpscaleSettings(prefs: AiPrefs) {
     val normalize by prefs.upscaleNormalizeEnabled.collectAsState()
     val finalPass by prefs.upscaleFinalPassEnabled.collectAsState()
+    val shrinkPercent by prefs.upscaleShrinkPercentEnabled.collectAsState()
 
     SettingsCard {
         CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
@@ -255,6 +258,16 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
                 "$it px"
             }
         }
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_upscale_shrink_percent_enabled),
+            pref = prefs.upscaleShrinkPercentEnabled,
+        )
+        if (shrinkPercent) {
+            PrefSlider(stringResource(MR.strings.ai_upscale_shrink_percent), prefs.upscaleShrinkPercent, 1..50) {
+                "$it%"
+            }
+        }
+        SettingsNote(stringResource(MR.strings.ai_upscale_shrink_both_note))
     }
 
     UpscalerModelsSection(prefs, showUrl = false) // steps 2 and 3, each in its own box
@@ -297,7 +310,10 @@ private fun upscaleAdvancedPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
 
 /** The sliders and options of the upscale tab, for the reset button. Not the switches or the models. */
 internal fun upscaleTuningPrefs(prefs: AiPrefs): List<Preference<*>> =
-    listOf<Preference<*>>(prefs.upscaleNormalizeShortSide) + upscaleAdvancedPrefs(prefs)
+    listOf<Preference<*>>(
+        prefs.upscaleNormalizeShortSide,
+        prefs.upscaleShrinkPercent,
+    ) + upscaleAdvancedPrefs(prefs)
 
 /** Settings of the phone, not of a manga: memory, cache, threads and hardware. Shown in the app settings. */
 @Composable
