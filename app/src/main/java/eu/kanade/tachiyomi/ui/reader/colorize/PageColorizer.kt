@@ -284,7 +284,7 @@ object PageColorizer {
             val wantUpscale = AiConfig.upscaleEnabled && upscaleReady(context)
             val wantFinal = AiConfig.upscaleFinalPassEnabled && acnetReady(context)
             val translation = if (translate) AiConfig.translation else null
-            val wantShrink = AiConfig.normalizeSide > 0
+            val wantShrink = AiConfig.normalizeSide > 0 || AiConfig.shrinkPercent > 0
             if (!wantColor && !wantUpscale && !wantShrink && !wantFinal && translation == null) {
                 logcat(LogPriority.DEBUG) { "[Perf] SKIP -> No AI/translation operations enabled" }
                 return@coroutineScope null
@@ -307,15 +307,23 @@ object PageColorizer {
 
             val doColor = wantColor && pixels <= AiConfig.colorizeMaxPixels
             val shortSide = minOf(bounds.outWidth, bounds.outHeight)
+            // The page is shrunk once. When the shrink to a short side and the shrink by a percent are both on, the
+            // one that makes the page smaller wins.
             val normalize = AiConfig.normalizeSide
-            val upscaleInputPixels = if (normalize in 1 until shortSide) {
-                val ratio = normalize.toDouble() / shortSide
+            val percentSide = if (AiConfig.shrinkPercent > 0) {
+                (shortSide * (100 - AiConfig.shrinkPercent) / 100.0).roundToInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            val shrinkTarget = listOf(normalize, percentSide).filter { it in 1 until shortSide }.minOrNull() ?: 0
+            val upscaleInputPixels = if (shrinkTarget > 0) {
+                val ratio = shrinkTarget.toDouble() / shortSide
                 (pixels * ratio * ratio).toLong()
             } else {
                 pixels
             }
             val doUpscale = wantUpscale && upscaleInputPixels <= AiConfig.upscaleMaxPixels
-            val doShrink = normalize in 1 until shortSide
+            val doShrink = shrinkTarget > 0
             val translationConfig = translation?.takeIf { pixels <= AiConfig.colorizeMaxPixels }
             if (!doColor && !doUpscale && !doShrink && !wantFinal && translationConfig == null) {
                 logcat(LogPriority.DEBUG) { "[Perf] SKIP -> Image exceeds pixel limits for enabled operations (${bounds.outWidth}x${bounds.outHeight})" }
@@ -324,7 +332,7 @@ object PageColorizer {
 
             val imageHash = logStep("hashImage") { hash(bytes) }
             if (translationConfig != null) ChapterTranslationFile.noteSeen(imageHash)
-            val shrinkSide = if (doShrink) normalize else 0
+            val shrinkSide = if (doShrink) shrinkTarget else 0
             val baseName = baseName(context, imageHash, if (doColor) intensity else -1f, doUpscale, shrinkSide, colorModel, samActive(context))
             val effective = translationConfig?.effectiveSettings()
             val finalName = translationConfig?.let { config ->
