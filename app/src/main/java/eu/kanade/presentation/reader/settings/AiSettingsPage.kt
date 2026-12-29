@@ -239,6 +239,9 @@ internal fun colorizeTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf<P
 internal fun UpscaleSettings(prefs: AiPrefs) {
     val normalize by prefs.upscaleNormalizeEnabled.collectAsState()
     val finalPass by prefs.upscaleFinalPassEnabled.collectAsState()
+    val descreen by prefs.upscaleDescreenEnabled.collectAsState()
+    val context = LocalContext.current
+    val descreenModelFound = remember { DescreentoneModel.isAvailable(context) }
 
     SettingsCard {
         CheckboxItem(label = stringResource(MR.strings.ai_upscale_enabled), pref = prefs.upscaleEnabled)
@@ -257,13 +260,44 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
         }
     }
 
-    UpscalerModelsSection(prefs, showUrl = false) // steps 2 and 3, each in its own box
+    // Step 2: the dots of the screentone are removed before the page is cleaned and upscaled.
+    SettingsCard {
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_upscale_descreen_enabled),
+            pref = prefs.upscaleDescreenEnabled,
+        )
+        if (descreen) {
+            if (!descreenModelFound) SettingsNote(stringResource(MR.strings.ai_upscale_descreen_missing))
+            PrefSlider(
+                label = stringResource(MR.strings.ai_upscale_descreen_shrink),
+                pref = prefs.upscaleDescreenShrink,
+                range = 0..50,
+            ) { "$it%" }
+            ScaledPrefSlider(
+                label = stringResource(MR.strings.ai_upscale_descreen_tile),
+                pref = prefs.upscaleDescreenTile,
+                unit = 64,
+                range = 2..12,
+            ) { "$it px" }
+            SettingsNote(stringResource(MR.strings.ai_upscale_descreen_note))
+        }
+    }
+
+    UpscalerModelsSection(prefs, showUrl = false) // steps 3 and 4, each in its own box
 
     SettingsCard {
         CheckboxItem(label = stringResource(MR.strings.ai_upscale_final_pass), pref = prefs.upscaleFinalPassEnabled)
     }
 
     AdvancedSettings(changed = upscaleAdvancedPrefs(prefs)) {
+        if (descreen) {
+            ScaledPrefSlider(
+                label = stringResource(MR.strings.ai_upscale_descreen_overlap),
+                pref = prefs.upscaleDescreenOverlap,
+                unit = 8,
+                range = 0..8,
+            ) { "$it px" }
+        }
         if (finalPass) {
             CheckboxItem(
                 label = stringResource(MR.strings.ai_upscale_final_keep_size),
@@ -288,6 +322,7 @@ internal fun UpscaleSettings(prefs: AiPrefs) {
 }
 
 private fun upscaleAdvancedPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
+    prefs.upscaleDescreenOverlap,
     prefs.upscaleFinalPassKeepSize,
     prefs.upscaleFinalPassMaxMegapixels,
     prefs.upscaleMaxMegapixels,
@@ -297,7 +332,11 @@ private fun upscaleAdvancedPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
 
 /** The sliders and options of the upscale tab, for the reset button. Not the switches or the models. */
 internal fun upscaleTuningPrefs(prefs: AiPrefs): List<Preference<*>> =
-    listOf<Preference<*>>(prefs.upscaleNormalizeShortSide) + upscaleAdvancedPrefs(prefs)
+    listOf<Preference<*>>(
+        prefs.upscaleNormalizeShortSide,
+        prefs.upscaleDescreenShrink,
+        prefs.upscaleDescreenTile,
+    ) + upscaleAdvancedPrefs(prefs)
 
 /** Settings of the phone, not of a manga: memory, cache, threads and hardware. Shown in the app settings. */
 @Composable
