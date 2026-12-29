@@ -209,6 +209,13 @@ class ReaderPreferences(
 
     val upscaleNormalizeShortSide: Preference<Int> = preferenceStore.getInt("pref_upscale_normalize_side", 1080)
 
+    // Removing the screentone (dots) of a page before it is cleaned and upscaled: the percent the page is shrunk
+    // first (0..50), and the size and overlap of the tiles the model reads, in pixels
+    val upscaleDescreenEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_upscale_descreen", false)
+    val upscaleDescreenShrink: Preference<Int> = preferenceStore.getInt("pref_upscale_descreen_shrink", 15)
+    val upscaleDescreenTile: Preference<Int> = preferenceStore.getInt("pref_upscale_descreen_tile", 256)
+    val upscaleDescreenOverlap: Preference<Int> = preferenceStore.getInt("pref_upscale_descreen_overlap", 16)
+
     // Names (without .onnx) of the Anime4K models; empty means not used
     val upscaleRestoreModel: Preference<String> = preferenceStore.getString("pref_upscale_restore_model", "")
 
