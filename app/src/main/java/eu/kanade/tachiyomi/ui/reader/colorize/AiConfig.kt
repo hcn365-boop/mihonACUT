@@ -5,9 +5,9 @@ import eu.kanade.translation.AutoLanguage
 import eu.kanade.translation.AutoLanguageOptions
 import eu.kanade.translation.BatchLimits
 import eu.kanade.translation.MangaTranslationContext
+import eu.kanade.translation.MergeOptions
 import eu.kanade.translation.OcrMode
 import eu.kanade.translation.PageFilterOptions
-import eu.kanade.translation.MergeOptions
 import eu.kanade.translation.TranslationFont
 import eu.kanade.translation.WordFitOptions
 import eu.kanade.translation.recognizer.TextRecognizerLanguage
@@ -127,6 +127,9 @@ class AiSnapshot(
     val upscaleMaxOutputPixels: Long = 12_000_000L,
     val upscaleNormalizeEnabled: Boolean = true,
     val upscaleNormalizeSide: Int = 1279,
+    /** Shrink the page by a percent (1..50) before it is processed. */
+    val shrinkPercentEnabled: Boolean = false,
+    val shrinkPercentValue: Int = 15,
     /** Estimated memory one page may need while being processed. Bigger pages are left as they are. */
     val memoryBudgetBytes: Long = 1024L * 1024 * 1024,
     /** Disk cache of processed pages. */
@@ -213,6 +216,10 @@ object AiConfig {
     val upscaleMaxOutputPixels: Long get() = s.upscaleMaxOutputPixels
     val upscaleNormalizeEnabled: Boolean get() = s.upscaleNormalizeEnabled
     val upscaleNormalizeSide: Int get() = s.upscaleNormalizeSide
+
+    /** The percent the page is shrunk by, or 0 when that is off. */
+    val shrinkPercent: Int
+        get() = if (s.shrinkPercentEnabled) s.shrinkPercentValue else 0
     val memoryBudgetBytes: Long get() = s.memoryBudgetBytes
     val cacheBytes: Long get() = s.cacheBytes
     val pagePreload: Int get() = s.pagePreload
@@ -253,7 +260,7 @@ object AiConfig {
         get() = s.mangaSourceLang.orEmpty().ifEmpty { MangaTranslationContext.sourceLang }
 
     val anyEnabled: Boolean
-        get() = s.colorizeEnabled || s.upscaleEnabled || s.upscaleNormalizeEnabled ||
+        get() = s.colorizeEnabled || s.upscaleEnabled || s.upscaleNormalizeEnabled || s.shrinkPercentEnabled ||
             s.upscaleFinalPassEnabled || s.translation != null ||
             (!isPost && usePostProcessed() && PostProcessStore.maybeHasResults)
 
@@ -386,6 +393,8 @@ object AiConfig {
             upscaleMaxOutputPixels = p.upscaleMaxOutputMegapixels.get() * 1_000_000L,
             upscaleNormalizeEnabled = p.upscaleNormalizeEnabled.get(),
             upscaleNormalizeSide = p.upscaleNormalizeShortSide.get(),
+            shrinkPercentEnabled = p.upscaleShrinkPercentEnabled.get(),
+            shrinkPercentValue = p.upscaleShrinkPercent.get().coerceIn(1, 50),
             memoryBudgetBytes = p.aiMemoryBudgetMb.get() * 1024L * 1024,
             cacheBytes = p.aiCacheSizeMb.get() * 1024L * 1024,
             pagePreload = p.pagePreloadCount.get(),
