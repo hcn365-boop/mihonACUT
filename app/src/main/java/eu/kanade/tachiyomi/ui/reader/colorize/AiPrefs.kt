@@ -51,6 +51,8 @@ class AiPrefs(
     val upscaleMaxOutputMegapixels: Preference<Int> = own(base.upscaleMaxOutputMegapixels)
     val upscaleNormalizeEnabled: Preference<Boolean> = own(base.upscaleNormalizeEnabled)
     val upscaleNormalizeShortSide: Preference<Int> = own(base.upscaleNormalizeShortSide)
+    val upscaleShrinkPercentEnabled: Preference<Boolean> = own(base.upscaleShrinkPercentEnabled)
+    val upscaleShrinkPercent: Preference<Int> = own(base.upscaleShrinkPercent)
     val upscalePreloadCount: Preference<Int> = own(base.upscalePreloadCount)
     val upscaleFinalPassEnabled: Preference<Boolean> = own(base.upscaleFinalPassEnabled)
     val upscaleFinalPassKeepSize: Preference<Boolean> = own(base.upscaleFinalPassKeepSize)
@@ -159,6 +161,7 @@ class AiPrefs(
         colorizeSmartGuardFloor,
         upscaleEnabled, upscaleRestoreModel, upscaleMainModel, upscaleMaxMegapixels, upscaleMaxOutputMegapixels,
         upscaleNormalizeEnabled, upscaleNormalizeShortSide,
+        upscaleShrinkPercentEnabled, upscaleShrinkPercent,
         upscaleFinalPassEnabled, upscaleFinalPassKeepSize, upscaleFinalPassMaxMegapixels,
         translateShowOriginal,
     ) + translationPrefs
@@ -198,6 +201,8 @@ class AiPrefs(
         reset(upscaleMaxOutputMegapixels)
         reset(upscaleNormalizeEnabled)
         reset(upscaleNormalizeShortSide)
+        reset(upscaleShrinkPercentEnabled)
+        reset(upscaleShrinkPercent)
         reset(upscalePreloadCount)
         reset(upscaleFinalPassEnabled)
         reset(upscaleFinalPassKeepSize)
@@ -306,6 +311,8 @@ class AiPrefs(
         copy(base.upscaleMaxOutputMegapixels)
         copy(base.upscaleNormalizeEnabled)
         copy(base.upscaleNormalizeShortSide)
+        copy(base.upscaleShrinkPercentEnabled)
+        copy(base.upscaleShrinkPercent)
         copy(base.upscalePreloadCount)
         copy(base.upscaleFinalPassEnabled)
         copy(base.upscaleFinalPassKeepSize)
