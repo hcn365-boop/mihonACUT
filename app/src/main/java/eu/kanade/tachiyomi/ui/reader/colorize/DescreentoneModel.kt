@@ -10,9 +10,11 @@ import java.io.Closeable
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 
 /**
- * Removes the screentone (the dot pattern) of a manga page with the model "1x WTP DeScreenTone Compact" (ONNX).
+ * Removes the screentone (the dot pattern) of a manga page with the model "1x Bendel Halftone" (ONNX).
  * The model keeps the size of the page: input and output are float32 [1, 3, height, width] with values 0..1.
  *
  * The page is read in square tiles of [process]'s `tileSize`. Every tile is taken with a margin of real pixels
@@ -36,7 +38,8 @@ class DescreentoneModel(
 
     init {
         val bytes = context.assets.open("$ASSET_DIR/$FILE_NAME").use { it.readBytes() }
-        session = OrtSessions.createFromBytes(env, bytes, FILE_NAME, acceleration, threads)
+        val createdSession = createSessionWithFallback(env, bytes, acceleration, threads)
+        session = createdSession
         inputName = try {
             inspect(session)
         } catch (e: Throwable) {
@@ -206,7 +209,7 @@ class DescreentoneModel(
     companion object {
         /** The folder of the assets that holds the model, and its file. */
         const val ASSET_DIR = "descreentone"
-        const val FILE_NAME = "1x_wtp_descreentone_compact.onnx"
+        const val FILE_NAME = "1x_Bendel_Halftone.onnx"
 
         const val MIN_TILE = 64
         const val MAX_TILE = 1024
@@ -219,6 +222,25 @@ class DescreentoneModel(
         private const val FLAT_RANGE = 3
         private const val FLAT_WHITE_MIN = 235
         private const val FLAT_BLACK_MAX = 20
+
+        private fun createSessionWithFallback(
+            env: OrtEnvironment,
+            bytes: ByteArray,
+            acceleration: Acceleration,
+            threads: Int,
+        ): OrtSession {
+            if (acceleration == Acceleration.CPU) {
+                return OrtSessions.createFromBytes(env, bytes, FILE_NAME, Acceleration.CPU, threads)
+            }
+            return try {
+                OrtSessions.createFromBytes(env, bytes, FILE_NAME, acceleration, threads)
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) {
+                    "[Perf] DescreentoneModel: $acceleration failed for $FILE_NAME, falling back to CPU (FP32)"
+                }
+                OrtSessions.createFromBytes(env, bytes, FILE_NAME, Acceleration.CPU, threads)
+            }
+        }
 
         /** Whether the model file was put in the assets of this build. */
         fun isAvailable(context: Context): Boolean = try {
