@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 import eu.kanade.tachiyomi.ui.reader.colorize.Anime4kModels
 import kotlinx.coroutines.launch
@@ -64,6 +65,8 @@ internal fun UpscalerModelsSection(prefs: AiPrefs, showUrl: Boolean = true) {
                     context.getString(MR.strings.ai_model_installed_toast.resourceId, name),
                     Toast.LENGTH_SHORT,
                 ).show()
+                // The pages that are open were made without this model: they are made again.
+                AiConfig.requestReload()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
