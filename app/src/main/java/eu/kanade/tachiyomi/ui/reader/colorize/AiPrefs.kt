@@ -98,6 +98,9 @@ class AiPrefs(
 
     fun forceTranslate(mangaId: Long): Preference<Boolean> = base.mangaForceTranslate(mangaId)
 
+    /** The language chosen in the settings is used for this manga; automatic detection is left out. */
+    fun pinLanguage(mangaId: Long): Preference<Boolean> = base.mangaPinLanguage(mangaId)
+
     // endregion
 
     // region Always general
@@ -219,14 +222,6 @@ class AiPrefs(
         reset(translateAutoFromTitle)
         reset(translateAutoFromSource)
         reset(translateConfirmLanguage)
-        reset(colorizeAcceleration)
-        reset(upscaleAcceleration)
-        reset(aiThreads)
-        reset(aiMemoryBudgetMb)
-        reset(aiCacheSizeMb)
-        reset(pagePreloadCount)
-        reset(translationTemperature)
-        reset(translationMaxTokens)
         reset(translatePagesPerRequest)
         reset(translateMaxChars)
         reset(translateMaxWaitSeconds)
@@ -255,14 +250,25 @@ class AiPrefs(
         reset(translateMergeGap)
         reset(translateMergeAlign)
         reset(translateMergeAngle)
-        reset(translateShowOriginal)
-        reset(aiFastCoresOnly)
-        reset(aiThreadSpinning)
-        reset(aiNnapiFp16)
-        reset(aiNnapiAcceleratorsOnly)
-        reset(aiShowOriginalFirst)
-        reset(aiPreviewDelayMs)
-        reset(aiProcessingIndicator)
+        // The settings of the phone and of the services are shared by every set: only the general set resets them.
+        if (suffix == null) {
+            reset(aiCacheSizeMb)
+            reset(aiFastCoresOnly)
+            reset(aiMemoryBudgetMb)
+            reset(aiNnapiAcceleratorsOnly)
+            reset(aiNnapiFp16)
+            reset(aiPreviewDelayMs)
+            reset(aiProcessingIndicator)
+            reset(aiShowOriginalFirst)
+            reset(aiThreadSpinning)
+            reset(aiThreads)
+            reset(colorizeAcceleration)
+            reset(pagePreloadCount)
+            reset(translateShowOriginal)
+            reset(translationMaxTokens)
+            reset(translationTemperature)
+            reset(upscaleAcceleration)
+        }
     }
 
     /**
