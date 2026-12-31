@@ -41,6 +41,9 @@ import ca.mpreg.webgpuviewer.viewer.ImageViewerContinuousState
 import com.google.android.material.color.MaterialColors
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
+import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefetcher
+import eu.kanade.tachiyomi.ui.reader.colorize.PageColorizer
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.DownloadStream
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
@@ -66,8 +69,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
+import okio.Buffer
 import tachiyomi.core.common.util.system.logcat
 import java.io.FilterInputStream
+import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.util.TreeSet
 import java.util.concurrent.Executors
@@ -1153,7 +1158,8 @@ open class WebGpuViewer(
                     when (state) {
                         Page.State.Queue, Page.State.LoadPage -> true
                         Page.State.DownloadImage -> {
-                            page.page.downloadStream?.let { startStreamDecode(page, it) }
+                            // The AI features need the whole file, so it is not decoded while it downloads.
+                            if (!AiConfig.anyEnabled) page.page.downloadStream?.let { startStreamDecode(page, it) }
                             true
                         }
                         is Page.State.Error -> {
@@ -1221,7 +1227,7 @@ open class WebGpuViewer(
             val started = SystemClock.uptimeMillis()
             var done = false
             try {
-                buildPage(page, ImageDecoder.open(input), streaming = false) { false }
+                decodeWithAi(page, input)
                 done = true
             } finally {
                 val ms = SystemClock.uptimeMillis() - started
@@ -1230,6 +1236,31 @@ open class WebGpuViewer(
                 }
             }
         }
+    }
+
+    /**
+     * Decodes the page. When a feature of the AI tabs is on (colorize, upscale, translation) the file first goes
+     * through [PageColorizer], and the viewer shows what comes out of it; when nothing changes the page is the
+     * original. The work waits in the cache of the processor, so a page that [AiPrefetcher] has already done
+     * is quick.
+     */
+    private suspend fun decodeWithAi(page: ViewerReaderPage, input: InputStream) {
+        if (!AiConfig.anyEnabled) {
+            buildPage(page, ImageDecoder.open(input), streaming = false) { false }
+            return
+        }
+        val processed = withContext(Dispatchers.IO) {
+            PageColorizer.process(activity, Buffer().readFrom(input))
+        }
+        processed.inputStream().use { result ->
+            buildPage(page, ImageDecoder.open(result), streaming = false) { false }
+        }
+    }
+
+    /** Reports [page] as the one being read, and lets the AI features get the next pages ready. */
+    protected fun selectPage(page: ReaderPage) {
+        activity.onPageSelected(page)
+        scope.launch { AiPrefetcher.onPageShown(activity, page) }
     }
 
     private fun pageName(page: ViewerReaderPage): String {
@@ -1801,7 +1832,7 @@ open class WebGpuViewer(
         val page = currentPage ?: getPage(pages[min(chapters.currChapter.requestedPage, pages.lastIndex)])
         val anchor = getSpreadAnchor(page)
         currentPage = anchor
-        progressPage(anchor)?.let { activity.onPageSelected(it.page) }
+        progressPage(anchor)?.let { selectPage(it.page) }
         preloadPages(anchor)
 
         pager.state.apply {
@@ -1830,7 +1861,7 @@ open class WebGpuViewer(
                         if (!activity.isScrollingThroughPages) {
                             activity.hideMenu()
                         }
-                        progressPage(settled)?.let { activity.onPageSelected(it.page) }
+                        progressPage(settled)?.let { selectPage(it.page) }
                     }
                     preloadPages(settled)
 
@@ -1866,7 +1897,7 @@ open class WebGpuViewer(
         synchronized(lock) { flushDeferredCleanup() }
 
         currentPage = newPage
-        progressPage(newPage)?.let { activity.onPageSelected(it.page) }
+        progressPage(newPage)?.let { selectPage(it.page) }
         preloadPages(newPage)
 
         (newPage as? ViewerTransitionPage)?.let { ViewerTransitionPage ->
