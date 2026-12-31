@@ -168,7 +168,7 @@ class ReaderPreferences(
 
     val colorizeIntensity: Preference<Int> = preferenceStore.getInt("pref_colorize_intensity", 120)
 
-    val colorizeHueShift: Preference<Int> = preferenceStore.getInt("pref_colorize_hue_shift", 180)
+    val colorizeHueShift: Preference<Int> = preferenceStore.getInt("pref_colorize_hue_shift", 0)
 
     // Boost the color saturation of processed pages
     val colorizeSaturationEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_colorize_saturation_enabled", false)
@@ -274,6 +274,17 @@ class ReaderPreferences(
 
     fun mangaOverride(mangaId: Long): Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_manga_override_$mangaId", false)
+
+    /** true once the manga's own settings were started as a copy of the general ones (this is done only once). */
+    fun mangaOverrideCopied(mangaId: Long): Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_manga_override_copied_$mangaId", false)
+
+    /**
+     * Set by hand for one manga: its language is the one chosen in the settings. The automatic detection of the
+     * language (from the title, the source, or the page) is not used for it.
+     */
+    fun mangaPinLanguage(mangaId: Long): Preference<Boolean> =
+        preferenceStore.getBoolean("pref_translate_pin_language_m$mangaId", false)
 
     /** The same setting kept apart under a suffix: for one manga ("_m12") or for batch processing ("_post"). */
     @Suppress("UNCHECKED_CAST")
