@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import eu.kanade.tachiyomi.ui.reader.colorize.AiConfig
 import eu.kanade.tachiyomi.ui.reader.colorize.AiPrefs
 import eu.kanade.tachiyomi.ui.reader.colorize.ColorizerModelInstaller
 import eu.kanade.tachiyomi.ui.reader.colorize.ModelKind
@@ -72,15 +73,28 @@ internal fun MangaScope(base: ReaderPreferences): AiPrefs {
     val prefs = remember(mangaId, ownOn) { AiPrefs(base, if (ownOn) mangaId else null) }
 
     if (ownPref != null) {
+        val copiedPref = remember(mangaId) { base.mangaOverrideCopied(mangaId) }
         CheckboxItem(
             label = stringResource(MR.strings.ai_manga_override),
             checked = ownOn,
             onClick = {
-                // Its own settings start as a copy of the general ones.
-                if (!ownOn) AiPrefs(base, mangaId).copyGeneralSettings()
+                // Its own settings start as a copy of the general ones, the first time only: later what was
+                // set for this manga is kept when the box is checked again.
+                if (!ownOn && !copiedPref.get()) {
+                    AiPrefs(base, mangaId).copyGeneralSettings()
+                    copiedPref.set(true)
+                }
                 ownPref.set(!ownOn)
             },
         )
+        if (ownOn) {
+            TextButton(
+                onClick = { AiPrefs(base, mangaId).copyGeneralSettings() },
+                modifier = Modifier.padding(horizontal = 8.dp),
+            ) {
+                Text(stringResource(MR.strings.ai_manga_copy_general))
+            }
+        }
     }
     return prefs
 }
@@ -99,7 +113,10 @@ internal fun ColorizeSettings(prefs: AiPrefs) {
     var colorizerInstalled by remember { mutableStateOf(ColorizerModelInstaller.isInstalled(context)) }
 
     fun refresh() {
-        colorizerInstalled = ColorizerModelInstaller.isInstalled(context)
+        val installed = ColorizerModelInstaller.isInstalled(context)
+        // The pages that are open were made without the model: they are made again now that it is there.
+        if (installed && !colorizerInstalled) AiConfig.requestReload()
+        colorizerInstalled = installed
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
