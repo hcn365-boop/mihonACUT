@@ -142,6 +142,14 @@ private fun TranslationFiltersSettings(prefs: AiPrefs, inReader: Boolean) {
         label = stringResource(MR.strings.ai_translate_confirm_lang),
         pref = prefs.translateConfirmLanguage,
     )
+    val pinnedMangaId = MangaTranslationContext.mangaId
+    if (inReader && pinnedMangaId >= 0) {
+        val pinPref = remember(pinnedMangaId) { prefs.pinLanguage(pinnedMangaId) }
+        CheckboxItem(
+            label = stringResource(MR.strings.ai_translate_pin_language),
+            pref = pinPref,
+        )
+    }
 
     CheckboxItem(
         label = stringResource(MR.strings.ai_translate_filter_words_enabled),
