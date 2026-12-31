@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.core.common.preference.Preference
+import kotlin.math.roundToInt
 
 /** Everything the translation stage needs, as one immutable snapshot. Null in the snapshot when it is off. */
 class TranslationConfig(
@@ -69,20 +70,20 @@ class TranslationConfig(
     val merge: MergeOptions = MergeOptions(),
 ) {
     /**
-     * Empty when the text-finding settings that change what is read from a page are the usual ones; otherwise part
-     * of the key under which the text of a page is saved (the page is then read again with the new settings).
+     * Part of the key under which the text of a page is saved: every setting that changes what is read from a page
+     * or how its text boxes are made. A change of any of them reads the pages again, instead of showing text that
+     * was read with the old settings.
      */
     fun ocrSignature(): String {
-        val bubbles = if (
-            bubbleDetector && bubbleFreeText && !bubbleFirst &&
-            bubbleCoveredFraction == 0.35f && bubbleFullCoverFraction == 0.7f
-        ) {
-            ""
-        } else {
-            "bd${if (bubbleDetector) 1 else 0}${if (bubbleFreeText) 1 else 0}${if (bubbleFirst) 1 else 0}" +
-                "_${(bubbleCoveredFraction * 100).toInt()}_${(bubbleFullCoverFraction * 100).toInt()}"
-        }
-        return listOf(merge.signature, bubbles).filter { it.isNotEmpty() }.joinToString("_")
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val bubbles = "bd${flag(bubbleDetector)}${flag(bubbleFreeText)}${flag(bubbleFirst)}" +
+            "_${(bubbleCoveredFraction * 100).roundToInt()}_${(bubbleFullCoverFraction * 100).roundToInt()}"
+        val reading = "rd${flag(ocrFilter)}${flag(paddleSharpen)}${flag(paddleLimitUpscale)}" +
+            "${flag(ocrOnOriginal)}${flag(hybridPaddleBox)}"
+        val collisions = "cp${(AiConfig.translateCollisionPadding * 100).roundToInt()}"
+        return listOf(merge.signature, bubbles, reading, collisions, filter.signature)
+            .filter { it.isNotEmpty() }
+            .joinToString("_")
     }
 
     fun wordFitOptions() = WordFitOptions(
@@ -113,7 +114,7 @@ class AiSnapshot(
     /** 0 = no color, 1 = model color, up to 1.2 */
     val colorizeIntensity: Float = 1.2f,
     /** Pre-colorize sharpness & color boost slider value (0..360); 0 leaves input unchanged. */
-    val colorizeHueShift: Float = 180f,
+    val colorizeHueShift: Float = 0f,
     val colorizeMaxPixels: Long = 12_000_000L,
     val upscaleEnabled: Boolean = false,
     val restoreModelActive: Boolean = false,
@@ -283,7 +284,14 @@ object AiConfig {
      * [mangaTitle] and [sourceLang] belong to the manga being processed (used by automatic language).
      */
     fun postSnapshot(prefs: ReaderPreferences, mangaId: Long, mangaTitle: String, sourceLang: String): AiSnapshot =
-        snapshotFrom(AiPrefs(prefs, null, "_post"), mangaTitle, sourceLang, forceTranslate = false, mangaId = mangaId)
+        snapshotFrom(
+            AiPrefs(prefs, null, "_post"),
+            mangaTitle,
+            sourceLang,
+            forceTranslate = false,
+            mangaId = mangaId,
+            pinLanguage = prefs.mangaPinLanguage(mangaId).get(),
+        )
 
     /**
      * Copies the preferences now and whenever they change.
@@ -328,8 +336,11 @@ object AiConfig {
         val own = mangaId >= 0 && prefs.mangaOverride(mangaId).get()
         val p = AiPrefs(prefs, if (own) mangaId else null)
 
+        // A manga whose language was set by hand ignores the automatic detection of the language.
+        fun pinned() = mangaId >= 0 && prefs.mangaPinLanguage(mangaId).get()
+
         // Every setting rebuilds the whole snapshot, so it is never half updated.
-        live = snapshotFrom(p)
+        live = snapshotFrom(p, pinLanguage = pinned())
 
         // The first value of a flow is not a change, and equal values are not changes either.
         fun watch(list: List<Preference<*>>, affectsOutput: Boolean) {
@@ -338,7 +349,7 @@ object AiConfig {
                     .distinctUntilChanged()
                     .drop(1)
                     .onEach {
-                        live = snapshotFrom(p)
+                        live = snapshotFrom(p, pinLanguage = pinned())
                         if (affectsOutput) notifyChanged()
                     }
                     .launchIn(bindScope)
@@ -360,6 +371,15 @@ object AiConfig {
                 .drop(1)
                 .onEach { notifyChanged() }
                 .launchIn(bindScope)
+
+            prefs.mangaPinLanguage(mangaId).changes()
+                .distinctUntilChanged()
+                .drop(1)
+                .onEach {
+                    live = snapshotFrom(p, pinLanguage = pinned())
+                    notifyChanged()
+                }
+                .launchIn(bindScope)
         }
 
         if (notify) notifyChanged()
@@ -371,6 +391,7 @@ object AiConfig {
         sourceLang: String? = null,
         forceTranslate: Boolean? = null,
         mangaId: Long? = null,
+        pinLanguage: Boolean = false,
     ): AiSnapshot {
         val upscaleOn = p.upscaleEnabled.get()
         val restoreModel = p.upscaleRestoreModel.get()
@@ -410,7 +431,7 @@ object AiConfig {
             showOriginalFirst = p.aiShowOriginalFirst.get(),
             previewDelayMs = p.aiPreviewDelayMs.get().coerceIn(0, 2000).toLong(),
             processingIndicator = p.aiProcessingIndicator.get(),
-            translation = if (hideTranslation) null else buildTranslation(p),
+            translation = if (hideTranslation) null else buildTranslation(p, pinLanguage),
             translationHidden = hideTranslation,
             translateCollisionPadding = p.translateCollisionPadding.get() / 100f,
             saturation = if (p.colorizeSaturationEnabled.get()) p.colorizeSaturation.get() / 100f else 1f,
@@ -436,7 +457,7 @@ object AiConfig {
     /** The translation settings of any set of settings (real-time, one manga's, or batch). Null when off. */
     fun translationFor(p: AiPrefs): TranslationConfig? = buildTranslation(p)
 
-    private fun buildTranslation(p: AiPrefs): TranslationConfig? {
+    private fun buildTranslation(p: AiPrefs, pinLanguage: Boolean = false): TranslationConfig? {
         if (!p.translateEnabled.get()) return null
         val from = p.translateFrom.get()
         val to = p.translateTo.get()
@@ -462,12 +483,17 @@ object AiConfig {
                 maxWaitMillis = p.translateMaxWaitSeconds.get().coerceAtLeast(1) * 1000L,
             ),
             preload = p.translatePreloadCount.get(),
-            auto = AutoLanguageOptions(
-                enabled = p.translateAutoLanguage.get(),
-                fromTitle = p.translateAutoFromTitle.get(),
-                fromSource = p.translateAutoFromSource.get(),
-                confirmPerPage = p.translateConfirmLanguage.get(),
-            ),
+            auto = if (pinLanguage) {
+                // The language chosen in the settings is the one used: nothing is detected.
+                AutoLanguageOptions(enabled = false, fromTitle = false, fromSource = false, confirmPerPage = false)
+            } else {
+                AutoLanguageOptions(
+                    enabled = p.translateAutoLanguage.get(),
+                    fromTitle = p.translateAutoFromTitle.get(),
+                    fromSource = p.translateAutoFromSource.get(),
+                    confirmPerPage = p.translateConfirmLanguage.get(),
+                )
+            },
             filter = PageFilterOptions(
                 words = if (p.translateFilterWordsEnabled.get()) {
                     PageFilterOptions.parseWords(p.translateFilterWords.get())
