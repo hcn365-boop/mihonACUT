@@ -379,6 +379,15 @@ class ReaderPreferences(
     // Largest difference of angle between two boxes that are joined, in degrees
     val translateMergeAngle: Preference<Int> = preferenceStore.getInt("pref_translate_merge_angle", 15)
 
+    // Largest gap for joining boxes, by direction and kind of text, in percent of the usual one
+    val translateMergeHInH: Preference<Int> = preferenceStore.getInt("pref_translate_merge_h_in_h", 100)
+
+    val translateMergeVInH: Preference<Int> = preferenceStore.getInt("pref_translate_merge_v_in_h", 100)
+
+    val translateMergeVInV: Preference<Int> = preferenceStore.getInt("pref_translate_merge_v_in_v", 100)
+
+    val translateMergeHInV: Preference<Int> = preferenceStore.getInt("pref_translate_merge_h_in_v", 100)
+
     // Hide the translation to see the pages as they are, without turning the translation off (general setting)
     val translateShowOriginal: Preference<Boolean> =
         preferenceStore.getBoolean("pref_translate_show_original", false)
