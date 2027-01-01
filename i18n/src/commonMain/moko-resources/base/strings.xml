@@ -1223,7 +1223,12 @@
     <string name="ai_translate_ocr_fallback">This OCR engine cannot read %1$s; ML Kit reads it instead.</string>
     <string name="ai_translate_pin_language">Use the language chosen here for this manga and ignore the automatic detection of the language</string>
     <string name="ai_manga_copy_general">Copy the general settings here again</string>
-    
+    <string name="ai_merge_h_in_h">Horizontal text: joining boxes side by side (horizontal merge strength)</string>
+    <string name="ai_merge_v_in_h">Horizontal text: joining boxes above each other (vertical merge strength)</string>
+    <string name="ai_merge_v_in_v">Vertical text: joining boxes above each other (vertical merge strength)</string>
+    <string name="ai_merge_h_in_v">Vertical text: joining boxes side by side (horizontal merge strength)</string>
+    <string name="ai_merge_axes_note">These four scale the largest gap allowed between two boxes that are joined, on top of the general gap above. 100% is the usual, 0% joins only boxes that touch. Text counts as vertical when the angle of its box is vertical.</string>
+
 
     <string name="ai_translate_test_button">Test translation engine</string>
     <string name="ai_translate_testing">Testing...</string>
