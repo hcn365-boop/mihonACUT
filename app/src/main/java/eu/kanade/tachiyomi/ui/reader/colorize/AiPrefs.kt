@@ -95,6 +95,10 @@ class AiPrefs(
     val translateMergeGap: Preference<Int> = own(base.translateMergeGap)
     val translateMergeAlign: Preference<Int> = own(base.translateMergeAlign)
     val translateMergeAngle: Preference<Int> = own(base.translateMergeAngle)
+    val translateMergeHInH: Preference<Int> = own(base.translateMergeHInH)
+    val translateMergeVInH: Preference<Int> = own(base.translateMergeVInH)
+    val translateMergeVInV: Preference<Int> = own(base.translateMergeVInV)
+    val translateMergeHInV: Preference<Int> = own(base.translateMergeHInV)
 
     fun forceTranslate(mangaId: Long): Preference<Boolean> = base.mangaForceTranslate(mangaId)
 
@@ -147,6 +151,7 @@ class AiPrefs(
         translateWordFit, translateWordFitMinSize, translateWordFitMaxExpand,
         translateMinTextPx, translateBubbleTrim,
         translateMergeGap, translateMergeAlign, translateMergeAngle,
+        translateMergeHInH, translateMergeVInH, translateMergeVInV, translateMergeHInV,
     )
 
     /** Settings that change how a page looks: a change reloads the pages being read. */
@@ -250,6 +255,10 @@ class AiPrefs(
         reset(translateMergeGap)
         reset(translateMergeAlign)
         reset(translateMergeAngle)
+        reset(translateMergeHInH)
+        reset(translateMergeVInH)
+        reset(translateMergeVInV)
+        reset(translateMergeHInV)
         // The settings of the phone and of the services are shared by every set: only the general set resets them.
         if (suffix == null) {
             reset(aiCacheSizeMb)
@@ -363,5 +372,9 @@ class AiPrefs(
         copy(base.translateMergeGap)
         copy(base.translateMergeAlign)
         copy(base.translateMergeAngle)
+        copy(base.translateMergeHInH)
+        copy(base.translateMergeVInH)
+        copy(base.translateMergeVInV)
+        copy(base.translateMergeHInV)
     }
 }
