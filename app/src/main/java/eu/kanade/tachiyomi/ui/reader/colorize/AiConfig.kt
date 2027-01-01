@@ -525,6 +525,10 @@ object AiConfig {
                 gapScale = p.translateMergeGap.get().coerceIn(0, 300) / 100f,
                 alignScale = p.translateMergeAlign.get().coerceIn(50, 200) / 100f,
                 angleTolerance = p.translateMergeAngle.get().coerceIn(0, 45).toFloat(),
+                horizontalInHorizontal = p.translateMergeHInH.get().coerceIn(0, 300) / 100f,
+                verticalInHorizontal = p.translateMergeVInH.get().coerceIn(0, 300) / 100f,
+                verticalInVertical = p.translateMergeVInV.get().coerceIn(0, 300) / 100f,
+                horizontalInVertical = p.translateMergeHInV.get().coerceIn(0, 300) / 100f,
             ),
         )
     }
