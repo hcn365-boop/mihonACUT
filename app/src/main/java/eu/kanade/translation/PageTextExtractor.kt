@@ -288,6 +288,7 @@ class PageTextExtractor(
                             collisionPaddingFactor = paddingFactor,
                             isHybrid = true,
                             resolveCollisionsEnabled = false,
+                            detectorRegions = regions,
                         )
                     }
                     if (refinedDetector.isNotEmpty()) {
@@ -298,6 +299,7 @@ class PageTextExtractor(
                             collisionPaddingFactor = 1f,
                             isHybrid = true,
                             resolveCollisionsEnabled = false,
+                            detectorRegions = regions,
                         )
                     }
                     PipelineTrace.step("ocr.finish", { "blocks=${page.blocks.size}" }) {
@@ -324,6 +326,7 @@ class PageTextExtractor(
                         isHybrid = isHybridMode,
                         expandBlocksEnabled = false,
                         resolveCollisionsEnabled = false,
+                        detectorRegions = regions,
                     )
                 }
                 val detectorBlocks = detectorBoxes.map { it.toBlock() }
@@ -1153,6 +1156,7 @@ internal object TextBlockMerger {
         isHybrid: Boolean = false,
         expandBlocksEnabled: Boolean = true,
         resolveCollisionsEnabled: Boolean = true,
+        detectorRegions: List<BubbleDetector.Box> = emptyList(),
     ): MutableList<TranslationBlock> {
         if (blocks.isEmpty()) return mutableListOf()
 
@@ -1176,7 +1180,10 @@ internal object TextBlockMerger {
 
                 for (j in i + 1 until currentBlocks.size) {
                     if (visited[j]) continue
-                    if (shouldMergeTextBlock(currentMerged, currentBlocks[j], isHybrid, mergeOptions)) {
+                    if (
+                        canMergeByDetectorRegion(currentMerged, currentBlocks[j], detectorRegions) &&
+                        shouldMergeTextBlock(currentMerged, currentBlocks[j], isHybrid, mergeOptions)
+                    ) {
                         currentMerged = mergeTextBlock(currentMerged, currentBlocks[j], isWebtoon)
                         visited[j] = true
                         mergedAny = true
@@ -1211,6 +1218,34 @@ internal object TextBlockMerger {
         }
 
         return resultBlocks
+    }
+
+    private fun findRegionIndexForCenter(
+        block: TranslationBlock,
+        regions: List<BubbleDetector.Box>,
+    ): Int? {
+        if (regions.isEmpty()) return null
+        val cx = block.x + block.width / 2f
+        val cy = block.y + block.height / 2f
+        for (i in regions.indices) {
+            val r = regions[i]
+            if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+                return i
+            }
+        }
+        return null
+    }
+
+    private fun canMergeByDetectorRegion(
+        r1: TranslationBlock,
+        r2: TranslationBlock,
+        regions: List<BubbleDetector.Box>,
+    ): Boolean {
+        if (regions.isEmpty()) return true
+        val reg1 = findRegionIndexForCenter(r1, regions)
+        val reg2 = findRegionIndexForCenter(r2, regions)
+        if (reg1 == null && reg2 == null) return true
+        return reg1 != null && reg1 == reg2
     }
 
     internal fun expandBlocks(
