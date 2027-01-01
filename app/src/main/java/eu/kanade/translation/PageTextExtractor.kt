@@ -1220,21 +1220,29 @@ internal object TextBlockMerger {
         return resultBlocks
     }
 
-    private fun findRegionIndexForCenter(
-        block: TranslationBlock,
+    private fun findRegionIndexForPoint(
+        px: Float,
+        py: Float,
         regions: List<BubbleDetector.Box>,
     ): Int? {
         if (regions.isEmpty()) return null
-        val cx = block.x + block.width / 2f
-        val cy = block.y + block.height / 2f
         for (i in regions.indices) {
             val r = regions[i]
-            if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+            if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) {
                 return i
             }
         }
         return null
     }
+
+    private fun findRegionIndexForCenter(
+        block: TranslationBlock,
+        regions: List<BubbleDetector.Box>,
+    ): Int? = findRegionIndexForPoint(
+        px = block.x + block.width / 2f,
+        py = block.y + block.height / 2f,
+        regions = regions,
+    )
 
     private fun canMergeByDetectorRegion(
         r1: TranslationBlock,
@@ -1245,7 +1253,10 @@ internal object TextBlockMerger {
         val reg1 = findRegionIndexForCenter(r1, regions)
         val reg2 = findRegionIndexForCenter(r2, regions)
         if (reg1 == null && reg2 == null) return true
-        return reg1 != null && reg1 == reg2
+        if (reg1 == null || reg1 != reg2) return false
+        val midX = ((r1.x + r1.width / 2f) + (r2.x + r2.width / 2f)) / 2f
+        val midY = ((r1.y + r1.height / 2f) + (r2.y + r2.height / 2f)) / 2f
+        return findRegionIndexForPoint(midX, midY, regions) == reg1
     }
 
     internal fun expandBlocks(
