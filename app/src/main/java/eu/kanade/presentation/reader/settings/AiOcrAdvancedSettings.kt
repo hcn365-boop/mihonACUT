@@ -127,6 +127,27 @@ private fun MergeSettings(prefs: AiPrefs) {
         range = 0..300,
     ) { "$it%" }
     PrefSlider(
+        label = stringResource(MR.strings.ai_merge_h_in_h),
+        pref = prefs.translateMergeHInH,
+        range = 0..300,
+    ) { "$it%" }
+    PrefSlider(
+        label = stringResource(MR.strings.ai_merge_v_in_h),
+        pref = prefs.translateMergeVInH,
+        range = 0..300,
+    ) { "$it%" }
+    PrefSlider(
+        label = stringResource(MR.strings.ai_merge_v_in_v),
+        pref = prefs.translateMergeVInV,
+        range = 0..300,
+    ) { "$it%" }
+    PrefSlider(
+        label = stringResource(MR.strings.ai_merge_h_in_v),
+        pref = prefs.translateMergeHInV,
+        range = 0..300,
+    ) { "$it%" }
+    SettingsNote(stringResource(MR.strings.ai_merge_axes_note))
+    PrefSlider(
         label = stringResource(MR.strings.ai_merge_align),
         pref = prefs.translateMergeAlign,
         range = 50..200,
@@ -160,6 +181,10 @@ internal fun ocrTuningPrefs(prefs: AiPrefs): List<Preference<*>> = listOf(
     prefs.translateMergeGap,
     prefs.translateMergeAlign,
     prefs.translateMergeAngle,
+    prefs.translateMergeHInH,
+    prefs.translateMergeVInH,
+    prefs.translateMergeVInV,
+    prefs.translateMergeHInV,
 )
 
 /** How the reader shows a page while it is being processed. General settings, not per manga. */
