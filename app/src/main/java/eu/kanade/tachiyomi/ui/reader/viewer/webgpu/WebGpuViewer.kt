@@ -4,10 +4,13 @@ import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -52,6 +55,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.TransitionAnimation
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView.ZoomStartPosition
+import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import eu.kanade.tachiyomi.util.system.createReaderThemeContext
@@ -62,14 +66,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import okio.Buffer
+import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -1063,6 +1071,8 @@ open class WebGpuViewer(
         // Before the interrupt: taken mid-decode, only the flag stops the worker parking.
         destroyed = true
         scope.cancel()
+        processingIndicator?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        processingIndicator = null
 
         // shutdownNow interrupts the worker out of lock.wait().
         decodeExecutor.shutdownNow()
@@ -1239,26 +1249,88 @@ open class WebGpuViewer(
     }
 
     /**
-     * Decodes the page. When a feature of the AI tabs is on (colorize, upscale, translation) the file first goes
-     * through [PageColorizer], and the viewer shows what comes out of it; when nothing changes the page is the
-     * original. The work waits in the cache of the processor, so a page that [AiPrefetcher] has already done
-     * is quick.
+     * Decodes the page. When a feature of the AI tabs is on (colorize, upscale, translation) the file also goes
+     * through [PageColorizer]. If the processed page is not ready at once and the setting asks for it, the original
+     * is shown first and is replaced by the processed page when that is ready. The processing is also in the
+     * cache of the processor, so a page that [AiPrefetcher] has already done comes out quickly.
      */
     private suspend fun decodeWithAi(page: ViewerReaderPage, input: InputStream) {
         if (!AiConfig.anyEnabled) {
             buildPage(page, ImageDecoder.open(input), streaming = false) { false }
             return
         }
-        val processed = withContext(Dispatchers.IO) {
-            PageColorizer.process(activity, Buffer().readFrom(input))
+        val original = withContext(Dispatchers.IO) { Buffer().readFrom(input) }
+        setProcessing(page.page, true)
+        try {
+            coroutineScope {
+                val processing = async(Dispatchers.IO) { PageColorizer.process(activity, original.copy()) }
+                var originalShown = false
+                if (AiConfig.showOriginalFirst && !isDualPageMode()) {
+                    val early = withTimeoutOrNull(AiConfig.previewDelayMs) { processing.await() }
+                    val animated = ImageUtil.isAnimatedAndSupported(original.copy())
+                    if (early == null && !processing.isCompleted && !animated) {
+                        buildPage(page, ImageDecoder.open(original.copy().inputStream()), streaming = false) { false }
+                        originalShown = true
+                    }
+                }
+                val processed = processing.await()
+                processed.inputStream().use { result ->
+                    buildPage(page, ImageDecoder.open(result), streaming = false, replace = originalShown) { false }
+                }
+            }
+        } finally {
+            setProcessing(page.page, false)
         }
-        processed.inputStream().use { result ->
-            buildPage(page, ImageDecoder.open(result), streaming = false) { false }
+    }
+
+    /** Pages whose processing is running, for the corner spinner. */
+    private val processingPages = HashSet<ReaderPage>()
+
+    @Volatile
+    private var selectedPage: ReaderPage? = null
+
+    private var processingIndicator: ReaderProgressIndicator? = null
+
+    private fun setProcessing(page: ReaderPage, running: Boolean) {
+        synchronized(processingPages) {
+            if (running) processingPages.add(page) else processingPages.remove(page)
+        }
+        refreshProcessingIndicator()
+    }
+
+    /** A small spinner in the corner while the page being read is being processed. */
+    private fun refreshProcessingIndicator() {
+        val current = selectedPage
+        val show = AiConfig.processingIndicator && current != null &&
+            synchronized(processingPages) { current in processingPages }
+        activity.runOnUiThread {
+            if (destroyed) return@runOnUiThread
+            if (!show) {
+                processingIndicator?.hide()
+                return@runOnUiThread
+            }
+            val indicator = processingIndicator ?: ReaderProgressIndicator(activity).also { created ->
+                val margin = (PROCESSING_INDICATOR_MARGIN_DP * activity.resources.displayMetrics.density).toInt()
+                created.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END,
+                ).apply { setMargins(margin, margin, margin, margin) }
+                created.scaleX = PROCESSING_INDICATOR_SCALE
+                created.scaleY = PROCESSING_INDICATOR_SCALE
+                created.setProgress(0)
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(created)
+                processingIndicator = created
+            }
+            indicator.show()
+            indicator.bringToFront()
         }
     }
 
     /** Reports [page] as the one being read, and lets the AI features get the next pages ready. */
     protected fun selectPage(page: ReaderPage) {
+        selectedPage = page
+        refreshProcessingIndicator()
         activity.onPageSelected(page)
         scope.launch { AiPrefetcher.onPageShown(activity, page) }
     }
@@ -1355,11 +1427,12 @@ open class WebGpuViewer(
         page: ViewerReaderPage,
         dec: ImageDecoder,
         streaming: Boolean,
+        replace: Boolean = false,
         feed: () -> Boolean,
     ) {
         var kept = false
         try {
-            decodeInto(page, dec, streaming, feed) { kept = true }
+            decodeInto(page, dec, streaming, replace, feed) { kept = true }
         } finally {
             if (!kept) dec.close()
         }
@@ -1369,6 +1442,7 @@ open class WebGpuViewer(
         page: ViewerReaderPage,
         dec: ImageDecoder,
         streaming: Boolean,
+        replace: Boolean,
         feed: () -> Boolean,
         keep: () -> Unit,
     ) {
@@ -1547,6 +1621,18 @@ open class WebGpuViewer(
                         if (wasHome && firstImage.trim != null && !isDualPageMode()) rehome(it)
                         // Bumps frameVersion, so a transition's cached render of the preview is stale.
                         it.invalidate()
+                    }
+
+                    // The processed page in the place of the original, which is already on show. It starts
+                    // where a fresh page starts, as the pan and zoom of the original do not fit another size.
+                    replace -> page.imagePage.takeIf { !it.destroyed }?.let { old ->
+                        val imagePage = ImagePage.ImageSingle(firstImage)
+                        orphan = null
+                        page.imagePage = imagePage
+                        page.preview = null
+                        cleanupImage(old)
+                        if (!isDualPageMode() && !applyWideZoomIfNeeded(imagePage)) applyFitModeAnchor(imagePage)
+                        imagePage
                     }
 
                     // A new page in the placeholder's place.
@@ -2087,3 +2173,7 @@ open class WebGpuViewer(
         return false
     }
 }
+
+/** The corner spinner: its size and its distance from the corner, as in the page holder of the normal viewer. */
+private const val PROCESSING_INDICATOR_SCALE = 0.6f
+private const val PROCESSING_INDICATOR_MARGIN_DP = 12
