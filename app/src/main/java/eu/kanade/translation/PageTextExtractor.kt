@@ -1069,12 +1069,34 @@ class MergeOptions(
     val gapScale: Float = 1f,
     val alignScale: Float = 1f,
     val angleTolerance: Float = DEFAULT_ANGLE,
+    /** Gap allowed between boxes side by side (horizontal merge) in horizontal text, as a multiple of the usual. */
+    val horizontalInHorizontal: Float = 1f,
+    /** Gap allowed between boxes above each other (vertical merge) in horizontal text. */
+    val verticalInHorizontal: Float = 1f,
+    /** Gap allowed between boxes above each other (vertical merge) in vertical text. */
+    val verticalInVertical: Float = 1f,
+    /** Gap allowed between boxes side by side (horizontal merge) in vertical text. */
+    val horizontalInVertical: Float = 1f,
 ) {
+    private val axisScalesDefault: Boolean
+        get() = horizontalInHorizontal == 1f && verticalInHorizontal == 1f &&
+            verticalInVertical == 1f && horizontalInVertical == 1f
+
     val isDefault: Boolean
-        get() = gapScale == 1f && alignScale == 1f && angleTolerance == DEFAULT_ANGLE
+        get() = gapScale == 1f && alignScale == 1f && angleTolerance == DEFAULT_ANGLE && axisScalesDefault
 
     val signature: String
-        get() = if (isDefault) "" else "mg${percent(gapScale)}_${percent(alignScale)}_${angleTolerance.roundToInt()}"
+        get() = if (isDefault) {
+            ""
+        } else {
+            val axes = if (axisScalesDefault) {
+                ""
+            } else {
+                "_${percent(horizontalInHorizontal)}_${percent(verticalInHorizontal)}" +
+                    "_${percent(verticalInVertical)}_${percent(horizontalInVertical)}"
+            }
+            "mg${percent(gapScale)}_${percent(alignScale)}_${angleTolerance.roundToInt()}$axes"
+        }
 
     private fun percent(value: Float) = (value * 100).roundToInt()
 
@@ -1394,8 +1416,11 @@ internal object TextBlockMerger {
         val sW = max(r1.symWidth, max(r2.symWidth, 12f))
 
         val gapMultiplier = 1.2f * options.gapScale
-        val maxAllowedGapX = sW * gapMultiplier
-        val maxAllowedGapY = if (isHybrid) sH * 2.0f * options.gapScale else sH * gapMultiplier
+        // Each direction of each kind of text has its own setting, on top of the general one.
+        val gapXScale = if (isVertical) options.horizontalInVertical else options.horizontalInHorizontal
+        val gapYScale = if (isVertical) options.verticalInVertical else options.verticalInHorizontal
+        val maxAllowedGapX = sW * gapMultiplier * gapXScale
+        val maxAllowedGapY = (if (isHybrid) sH * 2.0f * options.gapScale else sH * gapMultiplier) * gapYScale
 
         val yOverlap = max(0f, min(r1Bottom, r2Bottom) - max(r1.y, r2.y))
         val xOverlap = max(0f, min(r1Right, r2Right) - max(r1.x, r2.x))
